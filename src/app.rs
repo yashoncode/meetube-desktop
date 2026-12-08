@@ -1157,9 +1157,12 @@ impl App {
         let (pos, dur, buffered) = (player.position(), player.duration(), player.buffered());
         let segments: Vec<(f64, f64)> = self.now.as_ref().map(|n| n.segments.iter().map(|s| (s.start, s.end)).collect()).unwrap_or_default();
         scrim(ui.painter(), rect, radius, 150.0f32.min(rect.height() * 0.6));
-        // The seek bar across the whole width, and under it the controls in frosted pills.
-        let bar = Rect::from_min_max(pos2(rect.left() + 16.0, rect.bottom() - 80.0), pos2(rect.right() - 16.0, rect.bottom() - 12.0));
-        let mut inner = ui.new_child(UiBuilder::new().max_rect(bar));
+        // One frosted bar 14 in from the video's edges: play, next, volume, the time, the seek bar
+        // filling the middle, then the length, captions, quality and speed, cinema, full screen.
+        let bar = Rect::from_min_max(pos2(rect.left() + 14.0, rect.bottom() - 70.0), pos2(rect.right() - 14.0, rect.bottom() - 14.0));
+        ui.painter().rect_filled(bar, 28.0, FROST);
+        OVER_VIDEO.rim(ui.painter(), bar, 28.0);
+        let mut inner = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 8.0))).layout(Layout::left_to_right(Align::Center)));
         let ui = &mut inner;
         ui.visuals_mut().override_text_color = Some(Color32::WHITE);
         let w = &mut ui.visuals_mut().widgets;
@@ -1171,72 +1174,82 @@ impl App {
         w.hovered.weak_bg_fill = Color32::from_white_alpha(30);
         w.active.weak_bg_fill = Color32::from_white_alpha(40);
         w.open.weak_bg_fill = Color32::from_white_alpha(30);
-        if let Some(to) = seek_bar(ui, pos, dur, buffered, &segments) {
-            player.seek(to);
-        }
-        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().interact_size.y = 40.0;
         let mut action = None;
-        let (mut new_volume, mut new_height, mut new_speed) = (None, None, None);
+        let mut seek = None;
+        let (mut new_height, mut new_speed) = (None, None);
         let vol_hover = egui::Id::unique("volume-hover");
         let vol_open = ui.ctx().animate_bool(egui::Id::unique("volume-open"), ui.data(|d| d.get_temp(vol_hover).unwrap_or(false)));
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let btn = |ui: &mut Ui, glyph: &str, tip: &str| ui.add(egui::Button::new(glass::icon(glyph, 17.0).color(Color32::WHITE)).min_size(vec2(32.0, 32.0))).on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked();
-            if frost(ui, |ui| btn(ui, if paused { icon::PLAY } else { icon::PAUSE }, if paused { "Play (K)" } else { "Pause (K)" })).inner {
-                player.toggle();
+        let btn = |ui: &mut Ui, glyph: &str, tip: &str, color: Color32| ui.add(egui::Button::new(glass::icon(glyph, 17.0).color(color)).min_size(vec2(40.0, 40.0))).on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked();
+        // Play and pause in an accent square.
+        let (sq, sq_resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+        let sq_resp = sq_resp.on_hover_text(if paused { "Play (K)" } else { "Pause (K)" }).on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().rect_filled(sq, 14.0, g.accent);
+        if sq_resp.hovered() {
+            ui.painter().rect_filled(sq, 14.0, glass::on_accent(g.accent).gamma_multiply(0.12));
+        }
+        ui.painter().text(sq.center() + vec2(if paused { 1.0 } else { 0.0 }, 0.0), Align2::CENTER_CENTER, if paused { icon::PLAY } else { icon::PAUSE }, FontId::new(16.0, egui::FontFamily::Name("icons".into())), glass::on_accent(g.accent));
+        if sq_resp.clicked() {
+            player.toggle();
+        }
+        if btn(ui, icon::NEXT, "Next (Shift+N)", Color32::WHITE) {
+            action = Some("next");
+        }
+        let vol = ui.horizontal(|ui| {
+            let mute = btn(ui, if settings.muted || settings.volume == 0.0 { icon::MUTE } else { icon::VOLUME }, "Mute (M)", Color32::WHITE);
+            (mute, volume_bar(ui, if settings.muted { 0.0 } else { settings.volume }, 76.0 * vol_open))
+        });
+        ui.data_mut(|d| d.insert_temp(vol_hover, vol.response.contains_pointer()));
+        if vol.inner.0 {
+            action = Some("mute");
+        }
+        let new_volume = vol.inner.1;
+        ui.add_space(6.0);
+        ui.label(RichText::new(hms(pos)).size(13.5));
+        ui.add_space(8.0);
+        // Right to left: full screen goes in from the right edge, the seek bar takes what is left.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if btn(ui, if self.fullscreen { icon::EXIT_FULL } else { icon::FULL }, "Full screen (F)", Color32::WHITE) {
+                action = Some("full");
             }
-            if frost(ui, |ui| btn(ui, icon::NEXT, "Next (Shift+N)")).inner {
-                action = Some("next");
+            if btn(ui, icon::CINEMA, "Cinema mode (T)", if settings.cinema { g.accent } else { Color32::WHITE }) {
+                action = Some("cinema");
             }
-            let vol = frost(ui, |ui| {
-                let mute = btn(ui, if settings.muted || settings.volume == 0.0 { icon::MUTE } else { icon::VOLUME }, "Mute (M)");
-                (mute, volume_bar(ui, if settings.muted { 0.0 } else { settings.volume }, 76.0 * vol_open))
-            });
-            ui.data_mut(|d| d.insert_temp(vol_hover, vol.response.contains_pointer()));
-            if vol.inner.0 {
-                action = Some("mute");
-            }
-            new_volume = vol.inner.1;
-            frost(ui, |ui| {
-                ui.add_space(10.0);
-                ui.label(RichText::new(format!("{} / {}", hms(pos), hms(dur))).size(13.5));
-                ui.add_space(10.0);
-            });
-            // Right to left: the last pill's buttons go in from the right edge.
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                frost(ui, |ui| {
-                    if btn(ui, if self.fullscreen { icon::EXIT_FULL } else { icon::FULL }, "Full screen (F)") {
-                        action = Some("full");
-                    }
-                    let heights = self.now.as_ref().and_then(|n| self.streams.get(&n.video.id)).and_then(|(_, s)| s.as_ref().ok()).map(|s| s.heights()).unwrap_or_default();
-                    let current = self.now.as_ref().map_or(0, |n| n.height);
-                    ui.menu_button(glass::icon(icon::SETTINGS, 17.0).color(Color32::WHITE), |ui| {
-                        ui.visuals_mut().override_text_color = None;
-                        ui.menu_button(format!("Quality    {}", quality_label(current)), |ui| {
-                            for h in heights {
-                                if ui.selectable_label(current == h, quality_label(h)).clicked() && current != h {
-                                    new_height = Some(h);
-                                }
-                            }
-                        });
-                        ui.menu_button(format!("Speed    {}x", settings.speed), |ui| {
-                            for s in SPEEDS {
-                                if ui.selectable_label(settings.speed == s, format!("{s}x")).clicked() {
-                                    new_speed = Some(s);
-                                }
-                            }
-                        });
-                    })
-                    .response
-                    .on_hover_text("Quality and speed")
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                    let has_captions = self.now.as_ref().and_then(|n| self.streams.get(&n.video.id)).and_then(|(_, s)| s.as_ref().ok()).is_some_and(|s| !s.captions.is_empty());
-                    if has_captions && ui.add(egui::Button::new(glass::icon(icon::CC, 17.0).color(if settings.captions { glass::accent() } else { Color32::WHITE })).min_size(vec2(32.0, 32.0))).on_hover_text("Captions (C)").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        action = Some("captions");
+            let heights = self.now.as_ref().and_then(|n| self.streams.get(&n.video.id)).and_then(|(_, s)| s.as_ref().ok()).map(|s| s.heights()).unwrap_or_default();
+            let current = self.now.as_ref().map_or(0, |n| n.height);
+            ui.menu_button(glass::icon(icon::SETTINGS, 17.0).color(Color32::WHITE), |ui| {
+                ui.visuals_mut().override_text_color = None;
+                ui.menu_button(format!("Quality    {}", quality_label(current)), |ui| {
+                    for h in heights {
+                        if ui.selectable_label(current == h, quality_label(h)).clicked() && current != h {
+                            new_height = Some(h);
+                        }
                     }
                 });
-            });
+                ui.menu_button(format!("Speed    {}x", settings.speed), |ui| {
+                    for s in SPEEDS {
+                        if ui.selectable_label(settings.speed == s, format!("{s}x")).clicked() {
+                            new_speed = Some(s);
+                        }
+                    }
+                });
+            })
+            .response
+            .on_hover_text("Quality and speed")
+            .on_hover_cursor(CursorIcon::PointingHand);
+            let has_captions = self.now.as_ref().and_then(|n| self.streams.get(&n.video.id)).and_then(|(_, s)| s.as_ref().ok()).is_some_and(|s| !s.captions.is_empty());
+            if has_captions && btn(ui, icon::CC, "Captions (C)", if settings.captions { g.accent } else { Color32::WHITE }) {
+                action = Some("captions");
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new(hms(dur)).size(13.5));
+            ui.add_space(8.0);
+            seek = seek_bar(ui, pos, dur, buffered, &segments, g.accent);
         });
+        if let Some(to) = seek {
+            player.seek(to);
+        }
         if let Some(v) = new_volume {
             (self.settings.volume, self.settings.muted) = (v, false);
             self.apply_audio();
@@ -1270,7 +1283,7 @@ impl App {
         egui::Area::new(egui::Id::unique("mini")).anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             let w = 360.0;
             let (rect, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 + 56.0), Sense::hover());
-            g.paint(ui.painter(), rect, 22.0, if g.dark { Color32::from_rgba_unmultiplied(30, 30, 36, 225) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 235) });
+            g.paint(ui.painter(), rect, 22.0, g.hover);
             let video_rect = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(w - 16.0, (w - 16.0) * 9.0 / 16.0));
             let resp = ui.interact(video_rect, ui.scope_id().with("mini-video"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Back to the video");
             let ppp = ui.ctx().pixels_per_point();
@@ -1537,34 +1550,54 @@ fn title_job(ui: &Ui, title: &str, size: f32, color: Color32) -> LayoutJob {
     job
 }
 
-/// The seek bar: played in the accent, read ahead in white, SponsorBlock's parts in green.
+/// How far through `dur` the time `t` is, 0 to 1.
+fn frac(t: f64, dur: f64) -> f32 {
+    if dur > 0.0 { (t / dur).clamp(0.0, 1.0) as f32 } else { 0.0 }
+}
+
+/// Material's expressive seek bar: a thick track, played in `accent`, a gap either side of an
+/// upright white handle, read ahead brighter than the rest, SponsorBlock's parts in green.
 /// Where it was dragged or clicked to, once let go.
-fn seek_bar(ui: &mut Ui, pos: f64, dur: f64, buffered: f64, segments: &[(f64, f64)]) -> Option<f64> {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click_and_drag());
+fn seek_bar(ui: &mut Ui, pos: f64, dur: f64, buffered: f64, segments: &[(f64, f64)], accent: Color32) -> Option<f64> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click_and_drag());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let at = resp.interact_pointer_pos().map(|p| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64);
-    let frac = |t: f64| if dur > 0.0 { (t / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let played = match at {
         Some(f) if resp.dragged() => f as f32,
-        _ => frac(pos),
+        _ => frac(pos, dur),
     };
     let active = resp.hovered() || resp.dragged();
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), if active { 7.0 } else { 5.0 }));
+    let h = if active { 16.0 } else { 12.0 };
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
     let x = |f: f32| track.left() + track.width() * f;
+    let (head, gap, end) = (x(played), 4.0, (h / 2.0) as u8);
+    let part = |a: f32, b: f32| Rect::from_min_max(pos2(a, track.top()), pos2(b, track.bottom()));
     let p = ui.painter();
-    p.rect_filled(track, 4.0, Color32::from_white_alpha(60));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x(frac(buffered)), track.bottom())), 4.0, Color32::from_white_alpha(70));
-    for (s, e) in segments {
-        p.rect_filled(Rect::from_min_max(pos2(x(frac(*s)), track.top()), pos2(x(frac(*e)), track.bottom())), 0.0, Color32::from_rgb(0, 212, 0));
+    let (left, right) = (head - gap - 2.0, head + gap + 2.0);
+    if right < track.right() {
+        p.rect_filled(part(right, track.right()), egui::CornerRadius { nw: 2, sw: 2, ne: end, se: end }, Color32::from_white_alpha(55));
+        let read = x(frac(buffered, dur));
+        if read > right {
+            p.rect_filled(part(right, read.min(track.right())), egui::CornerRadius { nw: 2, sw: 2, ne: 2, se: 2 }, Color32::from_white_alpha(80));
+        }
     }
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x(played), track.bottom())), 4.0, glass::accent());
-    // The playhead glows: a soft red light with a white core.
-    let head = pos2(x(played), track.center().y);
-    glass::blob(p, head, if active { 30.0 } else { 22.0 }, glass::accent().gamma_multiply(0.85));
-    p.circle_filled(head, if active { 7.0 } else { 5.5 }, Color32::WHITE);
+    if left > track.left() {
+        p.rect_filled(part(track.left(), left), egui::CornerRadius { nw: end, sw: end, ne: 2, se: 2 }, accent);
+    }
+    // SponsorBlock's parts on the track, kept out of the gap round the handle.
+    for (s, e) in segments {
+        let (s, e) = (x(frac(*s, dur)), x(frac(*e, dur)));
+        for (a, b) in [(s, e.min(left)), (s.max(right), e)] {
+            if b > a {
+                p.rect_filled(part(a, b), 2.0, Color32::from_rgb(0, 212, 0));
+            }
+        }
+    }
+    p.rect_filled(Rect::from_center_size(pos2(head, track.center().y), vec2(4.0, h + 10.0)), 2.0, Color32::WHITE);
     if let Some(hover) = resp.hover_pos().filter(|_| dur > 0.0) {
         let t = ((hover.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * dur;
         let galley = p.layout_no_wrap(hms(t), FontId::proportional(12.5), Color32::WHITE);
-        let tip = Rect::from_center_size(pos2(hover.x, rect.top() - 18.0), galley.size() + vec2(14.0, 6.0));
+        let tip = Rect::from_center_size(pos2(hover.x, rect.top() - 26.0), galley.size() + vec2(14.0, 6.0));
         OVER_VIDEO.paint(p, tip, tip.height() / 2.0, OVER_VIDEO.fill);
         p.galley(tip.min + vec2(7.0, 3.0), galley, Color32::WHITE);
     }
@@ -1572,19 +1605,8 @@ fn seek_bar(ui: &mut Ui, pos: f64, dur: f64, buffered: f64, segments: &[(f64, f6
     at.filter(|_| done && dur > 0.0).map(|f| f * dur).map(|t| t.min(dur - 0.5))
 }
 
-/// Smoked glass for the pills over the video.
+/// Smoked glass for the control bar over the video.
 const FROST: Color32 = Color32::from_rgba_premultiplied(22, 22, 24, 110);
-
-/// A frosted pill around a group of player controls, 40 points high.
-fn frost<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
-    let r = egui::Frame::new().fill(FROST).corner_radius(255).inner_margin(4).show(ui, |ui| {
-        ui.spacing_mut().interact_size.y = 32.0;
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.horizontal(add).inner
-    });
-    OVER_VIDEO.rim(ui.painter(), r.response.rect, r.response.rect.height() / 2.0);
-    r
-}
 
 /// A thin volume bar like the seek bar, `width` wide (none at 0). The new level while it is
 /// pressed or dragged.
@@ -1676,6 +1698,11 @@ fn video_id(s: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn seek_fraction_clamps() {
+        assert_eq!((super::frac(5.0, 0.0), super::frac(30.0, 20.0), super::frac(-3.0, 20.0), super::frac(5.0, 20.0)), (0.0, 1.0, 0.0, 0.25));
+    }
+
     #[test]
     fn old_settings_load() {
         let s: super::Settings = serde_json::from_str(r#"{"volume":40.0,"theme":2}"#).unwrap();
