@@ -1,0 +1,430 @@
+//! libmpv, loaded at run time: streaming, decoding on the GPU (H.264, VP9, AV1 up to 4K),
+//! sound, A/V sync, captions. It draws each frame into a GL texture the window shows like any
+//! image, so glass and controls sit on top of the video with no copies through the CPU.
+
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+
+use eframe::glow::{self, HasContext};
+
+#[cfg(windows)]
+const LIB: &str = "libmpv-2.dll";
+#[cfg(target_os = "macos")]
+const LIB: &str = "libmpv.2.dylib";
+#[cfg(all(unix, not(target_os = "macos")))]
+const LIB: &str = "libmpv.so.2";
+
+const FORMAT_STRING: c_int = 1;
+const FORMAT_FLAG: c_int = 3;
+const FORMAT_DOUBLE: c_int = 5;
+const EVENT_NONE: c_int = 0;
+const EVENT_END_FILE: c_int = 7;
+const END_FILE_ERROR: c_int = 4;
+const RENDER_API_TYPE: c_int = 1;
+const RENDER_OPENGL_INIT_PARAMS: c_int = 2;
+const RENDER_OPENGL_FBO: c_int = 3;
+const RENDER_FLIP_Y: c_int = 4;
+const RENDER_BLOCK_FOR_TARGET_TIME: c_int = 12;
+const RENDER_UPDATE_FRAME: u64 = 1;
+
+/// Light and quick: bilinear scaling, the GPU decoder where there is one, a 20 s read-ahead.
+const OPTIONS: &[(&str, &str)] = &[
+    ("vo", "libmpv"),
+    ("hwdec", "auto-safe"),
+    ("profile", "fast"),
+    ("keep-open", "yes"),
+    ("idle", "yes"),
+    ("ytdl", "no"),
+    ("osc", "no"),
+    ("load-scripts", "no"),
+    ("input-default-bindings", "no"),
+    ("cache", "yes"),
+    ("demuxer-max-bytes", "64MiB"),
+    ("demuxer-max-back-bytes", "16MiB"),
+    ("demuxer-readahead-secs", "20"),
+    ("stream-lavf-o", "reconnect=1,reconnect_delay_max=4"),
+    ("network-timeout", "15"),
+    ("audio-client-name", "MeeTube"),
+    ("volume-max", "200"),
+    ("sub-font-size", "40"),
+    ("sub-border-size", "2.5"),
+    ("user-agent", crate::yt::VISION_UA),
+];
+
+#[repr(C)]
+struct Event {
+    id: c_int,
+    error: c_int,
+    reply: u64,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct EndFile {
+    reason: c_int,
+    error: c_int,
+}
+
+#[repr(C)]
+struct RenderParam {
+    kind: c_int,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct GlInit {
+    get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    ctx: *mut c_void,
+}
+
+#[repr(C)]
+struct Fbo {
+    fbo: c_int,
+    w: c_int,
+    h: c_int,
+    internal_format: c_int,
+}
+
+type Callback = Option<unsafe extern "C" fn(*mut c_void)>;
+
+macro_rules! api {
+    ($($name:ident: fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+        struct Api {
+            _lib: libloading::Library,
+            $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
+        }
+
+        impl Api {
+            fn load() -> Result<Self, libloading::Error> {
+                // SAFETY: libmpv's C API with the signatures of client.h and render.h (API 2.x).
+                unsafe {
+                    let lib = libloading::Library::new(LIB)?;
+                    $(let $name = *lib.get::<unsafe extern "C" fn($($arg),*) $(-> $ret)?>(concat!("mpv_", stringify!($name), "\0").as_bytes())?;)*
+                    Ok(Self { _lib: lib, $($name,)* })
+                }
+            }
+        }
+    };
+}
+
+api! {
+    create: fn() -> *mut c_void;
+    initialize: fn(*mut c_void) -> c_int;
+    terminate_destroy: fn(*mut c_void);
+    set_option_string: fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+    set_property_string: fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+    get_property: fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int;
+    command: fn(*mut c_void, *mut *const c_char) -> c_int;
+    free: fn(*mut c_void);
+    wait_event: fn(*mut c_void, f64) -> *mut Event;
+    set_wakeup_callback: fn(*mut c_void, Callback, *mut c_void);
+    error_string: fn(c_int) -> *const c_char;
+    render_context_create: fn(*mut *mut c_void, *mut c_void, *mut RenderParam) -> c_int;
+    render_context_set_update_callback: fn(*mut c_void, Callback, *mut c_void);
+    render_context_update: fn(*mut c_void) -> u64;
+    render_context_render: fn(*mut c_void, *mut RenderParam) -> c_int;
+    render_context_free: fn(*mut c_void);
+}
+
+static API: OnceLock<Result<Api, String>> = OnceLock::new();
+
+fn cstr(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+fn error(api: &Api, code: c_int) -> String {
+    // SAFETY: mpv_error_string returns a static string for any code.
+    unsafe { CStr::from_ptr((api.error_string)(code)) }.to_string_lossy().into_owned()
+}
+
+/// mpv's threads ask for a repaint: a new frame, or news (an event, a property changed).
+unsafe extern "C" fn repaint(ctx: *mut c_void) {
+    // SAFETY: `ctx` is the Player's boxed egui::Context, alive until mpv is torn down.
+    unsafe { (*(ctx as *const egui::Context)).request_repaint() }
+}
+
+#[cfg(windows)]
+unsafe extern "C" fn gl_proc(_: *mut c_void, name: *const c_char) -> *mut c_void {
+    static GL: OnceLock<Option<libloading::Library>> = OnceLock::new();
+    // SAFETY: opengl32.dll is the system's; its functions are looked up by name.
+    unsafe {
+        let Some(gl) = GL.get_or_init(|| libloading::Library::new("opengl32.dll").ok()) else { return null_mut() };
+        // Extensions and GL 1.2+ come from wglGetProcAddress; GL 1.1 only from the DLL itself.
+        if let Ok(wgl) = gl.get::<unsafe extern "system" fn(*const c_char) -> *mut c_void>(b"wglGetProcAddress\0") {
+            let p = wgl(name);
+            if !matches!(p as isize, -1..=3) {
+                return p;
+            }
+        }
+        gl.get::<*mut c_void>(CStr::from_ptr(name).to_bytes_with_nul()).map(|s| *s).unwrap_or(null_mut())
+    }
+}
+
+// ponytail: EGL only (Wayland, and X11 through glutin's EGL); GLX and macOS when someone runs there.
+#[cfg(not(windows))]
+unsafe extern "C" fn gl_proc(_: *mut c_void, name: *const c_char) -> *mut c_void {
+    static EGL: OnceLock<Option<libloading::Library>> = OnceLock::new();
+    // SAFETY: eglGetProcAddress from the system's libEGL.
+    unsafe {
+        let Some(egl) = EGL.get_or_init(|| libloading::Library::new("libEGL.so.1").ok()) else { return null_mut() };
+        egl.get::<unsafe extern "C" fn(*const c_char) -> *mut c_void>(b"eglGetProcAddress\0").map(|f| f(name)).unwrap_or(null_mut())
+    }
+}
+
+/// The texture mpv draws into, at the size it is shown.
+struct Target {
+    fbo: glow::Framebuffer,
+    tex: glow::Texture,
+    size: [i32; 2],
+    id: egui::TextureId,
+}
+
+/// One mpv, reused for every video.
+pub struct Player {
+    api: &'static Api,
+    mpv: *mut c_void,
+    render: *mut c_void,
+    target: Option<Target>,
+    /// Handed to mpv's callbacks; outlives them (dropped after mpv is).
+    _wake: Box<egui::Context>,
+    /// Why the last video stopped, if it failed.
+    pub error: Option<String>,
+}
+
+impl Player {
+    /// Needs the window's GL context current (it is, during `App::ui`).
+    pub fn new(ctx: &egui::Context) -> Result<Self, String> {
+        let api = API.get_or_init(|| Api::load().map_err(|e| format!("{LIB} is missing: {e}"))).as_ref().map_err(Clone::clone)?;
+        // SAFETY: the calls follow client.h and render.h: options before initialize, the render
+        // context created on the thread whose GL context is current, freed before the handle.
+        unsafe {
+            let mpv = (api.create)();
+            if mpv.is_null() {
+                return Err("libmpv couldn't start".into());
+            }
+            for (k, v) in OPTIONS {
+                let r = (api.set_option_string)(mpv, cstr(k).as_ptr(), cstr(v).as_ptr());
+                if r < 0 {
+                    log::warn!("mpv: option {k}={v}: {}", error(api, r));
+                }
+            }
+            let r = (api.initialize)(mpv);
+            if r < 0 {
+                (api.terminate_destroy)(mpv);
+                return Err(format!("libmpv couldn't start: {}", error(api, r)));
+            }
+            let wake = Box::new(ctx.clone());
+            let wake_ptr = &*wake as *const egui::Context as *mut c_void;
+            (api.set_wakeup_callback)(mpv, Some(repaint), wake_ptr);
+            let mut init = GlInit { get_proc_address: gl_proc, ctx: null_mut() };
+            let mut params = [
+                RenderParam { kind: RENDER_API_TYPE, data: c"opengl".as_ptr() as *mut c_void },
+                RenderParam { kind: RENDER_OPENGL_INIT_PARAMS, data: &mut init as *mut GlInit as *mut c_void },
+                RenderParam { kind: 0, data: null_mut() },
+            ];
+            let mut render = null_mut();
+            let r = (api.render_context_create)(&mut render, mpv, params.as_mut_ptr());
+            if r < 0 {
+                (api.terminate_destroy)(mpv);
+                return Err(format!("mpv can't draw in this window: {}", error(api, r)));
+            }
+            (api.render_context_set_update_callback)(render, Some(repaint), wake_ptr);
+            Ok(Self { api, mpv, render, target: None, _wake: wake, error: None })
+        }
+    }
+
+    fn command(&self, args: &[&str]) {
+        let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
+        let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).chain([null()]).collect();
+        // SAFETY: a NULL-terminated array of C strings that outlive the call.
+        let r = unsafe { (self.api.command)(self.mpv, ptrs.as_mut_ptr()) };
+        if r < 0 {
+            log::warn!("mpv: {}: {}", args[0], error(self.api, r));
+        }
+    }
+
+    pub fn set(&self, name: &str, value: &str) {
+        // SAFETY: two C strings that outlive the call.
+        let r = unsafe { (self.api.set_property_string)(self.mpv, cstr(name).as_ptr(), cstr(value).as_ptr()) };
+        if r < 0 {
+            log::warn!("mpv: {name}={value}: {}", error(self.api, r));
+        }
+    }
+
+    fn get<T: Default>(&self, name: &str, format: c_int) -> Option<T> {
+        let mut v = T::default();
+        // SAFETY: `format` matches T at every call site (f64 DOUBLE, c_int FLAG).
+        let r = unsafe { (self.api.get_property)(self.mpv, cstr(name).as_ptr(), format, &mut v as *mut T as *mut c_void) };
+        (r >= 0).then_some(v)
+    }
+
+    fn get_f64(&self, name: &str) -> Option<f64> {
+        self.get(name, FORMAT_DOUBLE)
+    }
+
+    fn get_flag(&self, name: &str) -> bool {
+        self.get::<c_int>(name, FORMAT_FLAG).is_some_and(|f| f != 0)
+    }
+
+    pub fn get_string(&self, name: &str) -> Option<String> {
+        let mut p: *mut c_char = null_mut();
+        // SAFETY: mpv hands back a string we own and free with mpv_free.
+        unsafe {
+            if (self.api.get_property)(self.mpv, cstr(name).as_ptr(), FORMAT_STRING, &mut p as *mut *mut c_char as *mut c_void) < 0 || p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (self.api.free)(p as *mut c_void);
+            Some(s)
+        }
+    }
+
+    /// Plays a DASH pair: the picture from `video`, the sound from `audio`, from `at` seconds.
+    pub fn load(&mut self, video: &str, audio: &str, at: f64) {
+        self.error = None;
+        self.command(&["change-list", "audio-files", "clr", ""]);
+        self.command(&["change-list", "audio-files", "append", audio]);
+        self.command(&["loadfile", video, "replace", "-1", &format!("start={at:.2}")]);
+    }
+
+    pub fn stop(&mut self) {
+        self.command(&["stop"]);
+    }
+
+    pub fn add_subtitle(&self, url: &str, title: &str) {
+        self.command(&["sub-add", url, "select", title]);
+    }
+
+    pub fn position(&self) -> f64 {
+        self.get_f64("time-pos").unwrap_or(0.0)
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.get_f64("duration").unwrap_or(0.0)
+    }
+
+    /// How far ahead of the start the read-ahead reaches, in seconds of the video.
+    pub fn buffered(&self) -> f64 {
+        self.position() + self.get_f64("demuxer-cache-duration").unwrap_or(0.0)
+    }
+
+    pub fn paused(&self) -> bool {
+        self.get_flag("pause")
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.set("pause", if paused { "yes" } else { "no" });
+    }
+
+    pub fn toggle(&self) {
+        self.set_paused(!self.paused());
+    }
+
+    /// Waiting on the network, or on the first frame of a new video.
+    pub fn loading(&self) -> bool {
+        self.get_flag("paused-for-cache") || self.get_flag("seeking") || self.get_f64("time-pos").is_none()
+    }
+
+    pub fn ended(&self) -> bool {
+        self.get_flag("eof-reached")
+    }
+
+    pub fn seek(&self, to: f64) {
+        self.command(&["seek", &format!("{:.3}", to.max(0.0)), "absolute"]);
+    }
+
+    /// Takes in what mpv has to say; keeps the reason a video failed.
+    pub fn poll(&mut self) {
+        loop {
+            // SAFETY: mpv_wait_event returns a valid event, owned by mpv until the next call.
+            let e = unsafe { &*(self.api.wait_event)(self.mpv, 0.0) };
+            match e.id {
+                EVENT_NONE => break,
+                EVENT_END_FILE if !e.data.is_null() => {
+                    // SAFETY: an END_FILE event's data is an mpv_event_end_file.
+                    let end = unsafe { &*(e.data as *const EndFile) };
+                    if end.reason == END_FILE_ERROR {
+                        self.error = Some(format!("The video couldn't play ({})", error(self.api, end.error)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Makes the texture mpv draws into, once (egui learns of it through `frame`).
+    pub fn attach(&mut self, gl: &glow::Context, frame: &mut eframe::Frame) {
+        if self.target.is_some() {
+            return;
+        }
+        // SAFETY: the window's GL context is current during `App::ui`.
+        unsafe {
+            let (Ok(tex), Ok(fbo)) = (gl.create_texture(), gl.create_framebuffer()) else { return };
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
+            }
+            let id = frame.register_native_glow_texture(tex);
+            self.target = Some(Target { fbo, tex, size: [0, 0], id });
+        }
+    }
+
+    /// Draws the frame due into the texture, `size` pixels big; the texture to show it with.
+    pub fn render(&mut self, gl: &glow::Context, size: [i32; 2]) -> Option<egui::TextureId> {
+        let size = [size[0].clamp(16, 8192), size[1].clamp(16, 8192)];
+        // SAFETY: the window's GL context is current during `App::ui`; the default framebuffer is
+        // bound again after mpv draws (egui sets the rest of its state before it paints).
+        unsafe {
+            let t = self.target.as_mut()?;
+            let resized = t.size != size;
+            if resized {
+                gl.bind_texture(glow::TEXTURE_2D, Some(t.tex));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, size[0], size[1], 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t.tex), 0);
+                t.size = size;
+            }
+            let due = (self.api.render_context_update)(self.render) & RENDER_UPDATE_FRAME != 0;
+            if due || resized {
+                let mut fbo = Fbo { fbo: t.fbo.0.get() as c_int, w: size[0], h: size[1], internal_format: 0 };
+                let (mut flip, mut block): (c_int, c_int) = (0, 0);
+                let mut params = [
+                    RenderParam { kind: RENDER_OPENGL_FBO, data: &mut fbo as *mut Fbo as *mut c_void },
+                    RenderParam { kind: RENDER_FLIP_Y, data: &mut flip as *mut c_int as *mut c_void },
+                    // Never hold the UI thread waiting for a frame's time.
+                    RenderParam { kind: RENDER_BLOCK_FOR_TARGET_TIME, data: &mut block as *mut c_int as *mut c_void },
+                    RenderParam { kind: 0, data: null_mut() },
+                ];
+                (self.api.render_context_render)(self.render, params.as_mut_ptr());
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            }
+            Some(t.id)
+        }
+    }
+
+    /// Frees mpv's GL side; call while the GL context is current (`App::on_exit`).
+    pub fn destroy(&mut self, gl: Option<&glow::Context>) {
+        // SAFETY: the render context goes before the handle, as render.h requires.
+        unsafe {
+            if !self.render.is_null() {
+                (self.api.render_context_free)(self.render);
+                self.render = null_mut();
+            }
+            if let (Some(gl), Some(t)) = (gl, self.target.take()) {
+                gl.delete_framebuffer(t.fbo);
+                gl.delete_texture(t.tex);
+            }
+            if !self.mpv.is_null() {
+                (self.api.terminate_destroy)(self.mpv);
+                self.mpv = null_mut();
+            }
+        }
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.destroy(None);
+    }
+}
