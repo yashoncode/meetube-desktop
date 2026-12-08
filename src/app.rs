@@ -40,6 +40,8 @@ enum Msg {
     Channel { key: u64, channel: anyhow::Result<yt::Channel> },
     Watch(String, anyhow::Result<Watch>),
     Streams(String, anyhow::Result<Streams>),
+    /// The HLS streams to go on from `f64` seconds with.
+    Hls(String, f64, anyhow::Result<Streams>),
     Comments { id: String, append: bool, page: anyhow::Result<(Vec<Comment>, Option<String>)> },
     Segments(String, Vec<Segment>),
     Votes(String, (u64, u64)),
@@ -426,6 +428,22 @@ impl App {
                     self.fetching.remove(&format!("s{id}"));
                     self.streams.insert(id, (Instant::now(), s.map_err(|e| format!("{e:#}"))));
                 }
+                Msg::Hls(id, at, s) => {
+                    let video = self.now.as_ref().map(|n| n.video.clone()).filter(|v| v.id == id);
+                    match s {
+                        Ok(s) => {
+                            self.streams.insert(id, (Instant::now(), Ok(s)));
+                            if let Some(v) = video {
+                                self.play(&v, at);
+                            }
+                        }
+                        Err(e) => {
+                            if let (Some(_), Some(Ok(p))) = (video, &mut self.player) {
+                                p.error = Some(format!("The video couldn't play, nor its HLS stream ({e:#})"));
+                            }
+                        }
+                    }
+                }
                 Msg::Comments { id, append, page } if id == self.comments.id => {
                     self.comments.loading = false;
                     if let Ok((items, cont)) = page {
@@ -497,6 +515,18 @@ impl App {
     fn follow_playback(&mut self) {
         let (Some(Ok(player)), Some(now)) = (&mut self.player, &mut self.now) else { return };
         player.poll();
+        // The direct links failed: once per video, the same call's HLS takes over from there.
+        if player.error.is_some()
+            && let Some((_, Ok(s))) = self.streams.get_mut(&now.video.id)
+            && let Some(url) = s.hls.take()
+        {
+            let (yt, id, at, captions) = (self.yt.clone(), now.video.id.clone(), player.last_position(), std::mem::take(&mut s.captions));
+            // Kept set (so the cut isn't taken for the end) until the HLS load clears it.
+            let why = player.error.replace("Trying another way to play it…".into());
+            log::warn!("{id}: {}; trying HLS from {at:.0} s", why.unwrap_or_default());
+            self.spawn(async move { Msg::Hls(id, at, yt.hls(&url, captions).await) });
+            return;
+        }
         let pos = player.position();
         if !now.logged && pos > 1.0 {
             now.logged = true;

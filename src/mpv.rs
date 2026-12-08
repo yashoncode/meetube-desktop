@@ -20,6 +20,7 @@ const FORMAT_FLAG: c_int = 3;
 const FORMAT_DOUBLE: c_int = 5;
 const EVENT_NONE: c_int = 0;
 const EVENT_END_FILE: c_int = 7;
+const END_FILE_EOF: c_int = 0;
 const END_FILE_ERROR: c_int = 4;
 const RENDER_API_TYPE: c_int = 1;
 const RENDER_OPENGL_INIT_PARAMS: c_int = 2;
@@ -190,6 +191,8 @@ pub struct Player {
     _wake: Box<egui::Context>,
     /// Why the last video stopped, if it failed.
     pub error: Option<String>,
+    /// Where it was and how long it is, as last seen: tells a stream cut off from a real end.
+    seen: (f64, f64),
 }
 
 impl Player {
@@ -230,7 +233,7 @@ impl Player {
                 return Err(format!("mpv can't draw in this window: {}", error(api, r)));
             }
             (api.render_context_set_update_callback)(render, Some(repaint), wake_ptr);
-            Ok(Self { api, mpv, render, target: None, _wake: wake, error: None })
+            Ok(Self { api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0) })
         }
     }
 
@@ -283,6 +286,7 @@ impl Player {
     /// Plays a DASH pair: the picture from `video`, the sound from `audio`, from `at` seconds.
     pub fn load(&mut self, video: &str, audio: &str, at: f64) {
         self.error = None;
+        self.seen = (at, 0.0);
         self.command(&["change-list", "audio-files", "clr", ""]);
         self.command(&["change-list", "audio-files", "append", audio]);
         self.command(&["loadfile", video, "replace", "-1", &format!("start={at:.2}")]);
@@ -327,7 +331,12 @@ impl Player {
     }
 
     pub fn ended(&self) -> bool {
-        self.get_flag("eof-reached")
+        self.error.is_none() && self.get_flag("eof-reached")
+    }
+
+    /// Where the video was when it last played.
+    pub fn last_position(&self) -> f64 {
+        self.seen.0
     }
 
     pub fn seek(&self, to: f64) {
@@ -336,6 +345,9 @@ impl Player {
 
     /// Takes in what mpv has to say; keeps the reason a video failed.
     pub fn poll(&mut self) {
+        if let (Some(p), Some(d)) = (self.get_f64("time-pos"), self.get_f64("duration")) {
+            self.seen = (p, d);
+        }
         loop {
             // SAFETY: mpv_wait_event returns a valid event, owned by mpv until the next call.
             let e = unsafe { &*(self.api.wait_event)(self.mpv, 0.0) };
@@ -344,8 +356,12 @@ impl Player {
                 EVENT_END_FILE if !e.data.is_null() => {
                     // SAFETY: an END_FILE event's data is an mpv_event_end_file.
                     let end = unsafe { &*(e.data as *const EndFile) };
+                    let (pos, dur) = self.seen;
                     if end.reason == END_FILE_ERROR {
                         self.error = Some(format!("The video couldn't play ({})", error(self.api, end.error)));
+                    } else if end.reason == END_FILE_EOF && dur - pos > 5.0 {
+                        // The connection was cut and reconnecting didn't help.
+                        self.error = Some(format!("The video stopped at {pos:.0} s of {dur:.0}"));
                     }
                 }
                 _ => {}

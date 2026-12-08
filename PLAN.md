@@ -43,8 +43,8 @@ Window, search, Home, watch page, player, keys, history, `meetube <link>`.
 
 ### M3. Player
 - Done: libmpv with GPU decoding up to 4K (H.264, VP9, AV1), Opus, speed, captions,
-  SponsorBlock, mini player, preload on hover.
-- Next: HLS fallback, equalizer, volume up to 200%, DeArrow, synced lyrics, picture in picture
+  SponsorBlock, mini player, preload on hover, HLS fallback when the direct links fail or get cut off.
+- Next: equalizer, volume up to 200%, DeArrow, synced lyrics, picture in picture
   as an always on top window, the trimmed libmpv build.
 
 ### M4. Account

@@ -5,6 +5,7 @@
 //! signature to solve nor a PO token, as long as the request carries visitor data (without
 //! it: LOGIN_REQUIRED, "confirm you're not a bot"). Mirrors yt-dlp's `visionos` client.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -109,6 +110,9 @@ pub struct Streams {
     /// Opus (itag 251) where there is one, else AAC (140).
     pub audio_url: String,
     pub captions: Vec<Caption>,
+    /// The same call's HLS master playlist, for networks that cut the direct links off at
+    /// 1 MiB (HLS asks for a few seconds at a time). None once these streams are the HLS ones.
+    pub hls: Option<String>,
 }
 
 impl Streams {
@@ -336,6 +340,56 @@ impl Yt {
         anyhow::ensure!(status["status"] == "OK", "{}: {}", status["status"].as_str().unwrap_or("UNPLAYABLE"), status["reason"].as_str().unwrap_or("no reason given"));
         streams(&r)
     }
+
+    /// The renditions of an HLS master playlist, as streams to play in place of the direct ones.
+    pub async fn hls(&self, url: &str, captions: Vec<Caption>) -> anyhow::Result<Streams> {
+        let master = self.http.get(url).header("User-Agent", VISION_UA).timeout(Duration::from_secs(10)).send().await?.error_for_status()?.text().await?;
+        Ok(Streams { captions, ..hls_streams(&master)? })
+    }
+}
+
+/// Each variant of YouTube's master playlist is the picture alone; the sound is an audio group
+/// (`#EXT-X-MEDIA`) of its own, so a variant and its group play as a pair, like DASH.
+fn hls_streams(master: &str) -> anyhow::Result<Streams> {
+    let mut audio = HashMap::new();
+    let mut videos = Vec::new();
+    let mut lines = master.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        if let Some(a) = line.strip_prefix("#EXT-X-MEDIA:").map(attrs) {
+            if a.get("TYPE") == Some(&"AUDIO")
+                && let (Some(g), Some(u)) = (a.get("GROUP-ID"), a.get("URI"))
+            {
+                audio.insert(g.to_string(), u.to_string());
+            }
+        } else if let Some(a) = line.strip_prefix("#EXT-X-STREAM-INF:").map(attrs) {
+            let url = lines.next().unwrap_or_default();
+            let height = a.get("RESOLUTION").and_then(|r| r.split_once('x')?.1.parse().ok());
+            let codec = a.get("CODECS").and_then(|c| ["avc1", "vp09", "av01"].into_iter().find(|k| c.starts_with(k)));
+            if let (Some(height), Some(codec), Some(group)) = (height, codec, a.get("AUDIO")) {
+                let fps = a.get("FRAME-RATE").and_then(|f| f.parse::<f32>().ok()).unwrap_or(30.0).round() as u32;
+                videos.push((VideoStream { url: url.to_owned(), height, fps, codec: codec.replace("vp09", "vp9") }, group.to_string()));
+            }
+        }
+    }
+    videos.sort_by_key(|(v, _)| std::cmp::Reverse((v.height, v.fps)));
+    // The tallest variants carry the better of the audio groups (AAC over HE-AAC).
+    let audio_url = videos.first().and_then(|(_, g)| audio.get(g)).cloned().ok_or_else(|| anyhow::anyhow!("no HLS streams"))?;
+    Ok(Streams { videos: videos.into_iter().map(|(v, _)| v).collect(), audio_url, captions: Vec::new(), hls: None })
+}
+
+/// An HLS tag's attributes: KEY=value or KEY="quoted, with commas".
+fn attrs(s: &str) -> HashMap<&str, &str> {
+    let mut out = HashMap::new();
+    let mut rest = s;
+    while let Some((key, after)) = rest.split_once('=') {
+        let (value, next) = match after.strip_prefix('"') {
+            Some(q) => q.split_once('"').map(|(v, n)| (v, n.trim_start_matches(','))).unwrap_or((q, "")),
+            None => after.split_once(',').unwrap_or((after, "")),
+        };
+        out.insert(key, value);
+        rest = next;
+    }
+    out
 }
 
 fn web_context(visitor: &str) -> Value {
@@ -352,8 +406,7 @@ fn streams(r: &Value) -> anyhow::Result<Streams> {
             Some(VideoStream { url: f["url"].as_str()?.to_owned(), height: f["height"].as_u64()? as u32, fps: f["fps"].as_u64().unwrap_or(30) as u32, codec: codec.to_owned() })
         })
         .collect();
-    videos.sort_by_key(|v| std::cmp::Reverse((v.height, v.fps)));
-    anyhow::ensure!(!videos.is_empty(), "no video streams");
+    videos.sort_by_key(|v| std::cmp::Reverse((v.height, v.fps)));    anyhow::ensure!(!videos.is_empty(), "no video streams");
     let audio = [251, 140].iter().find_map(|i| formats.iter().find(|f| f["itag"] == *i && f["url"].is_string())).ok_or_else(|| anyhow::anyhow!("no audio stream"))?;
     let captions = r["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"]
         .as_array()
@@ -365,6 +418,7 @@ fn streams(r: &Value) -> anyhow::Result<Streams> {
         videos,
         audio_url: str_at(&audio["url"]),
         captions,
+        hls: r["streamingData"]["hlsManifestUrl"].as_str().map(str::to_owned),
     })
 }
 
@@ -503,5 +557,24 @@ mod tests {
         assert_eq!(s.heights(), [2160, 1080, 720]);
         assert_eq!(s.audio_url, "opus");
         assert_eq!(s.captions[0].url, "c?v=1&fmt=vtt");
+    }
+
+    #[test]
+    fn reads_hls_master_as_video_and_audio_pairs() {
+        // Trimmed from a real visionOS master playlist (Dec 2026), CRLF line ends and all.
+        let m = "#EXTM3U\r\n\
+            #EXT-X-MEDIA:URI=\"a233\",TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"Default\",DEFAULT=YES\r\n\
+            #EXT-X-MEDIA:URI=\"a234\",TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Default\",DEFAULT=YES\r\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=310508,CODECS=\"avc1.4D4015,mp4a.40.5\",RESOLUTION=426x240,FRAME-RATE=30,AUDIO=\"233\"\r\nv240\r\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=7206106,CODECS=\"avc1.64002A,mp4a.40.2\",RESOLUTION=1920x1080,FRAME-RATE=60,AUDIO=\"234\",CLOSED-CAPTIONS=NONE\r\nv1080h\r\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=5511180,CODECS=\"vp09.00.41.08,mp4a.40.2\",RESOLUTION=1920x1080,FRAME-RATE=60,AUDIO=\"234\"\r\nv1080v\r\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=27993679,CODECS=\"vp09.00.51.08,mp4a.40.2\",RESOLUTION=3840x2160,FRAME-RATE=60,AUDIO=\"234\"\r\nv2160\r\n";
+        let s = hls_streams(m).unwrap();
+        assert_eq!(s.heights(), [2160, 1080, 240]);
+        assert_eq!(s.audio_url, "a234");
+        assert_eq!(s.pick(4320).unwrap().url, "v2160");
+        assert_eq!(s.pick(1080).unwrap().url, "v1080h");
+        assert_eq!(s.pick(720).unwrap().url, "v240");
+        assert!(s.hls.is_none());
     }
 }
