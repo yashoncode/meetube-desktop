@@ -219,19 +219,18 @@ impl Glass {
         r
     }
 
-    /// The colour behind the glass: soft blobs of the accent, violet and blue over the base,
-    /// or the video's own colours (`ambient`, a few pixels stretched over the window).
-    pub fn backdrop(&self, p: &Painter, rect: Rect, ambient: Option<egui::TextureId>) {
+    /// The colour behind the glass: the accent glowing softly from two corners, and over it
+    /// a video's own colours (`ambient`: a few pixels stretched over the window, at an opacity).
+    pub fn backdrop(&self, p: &Painter, rect: Rect, ambient: Option<(egui::TextureId, f32)>) {
         p.rect_filled(rect, 0.0, self.base);
-        if let Some(tex) = ambient {
-            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            p.image(tex, rect, uv, Color32::WHITE.gamma_multiply(if self.dark { 0.42 } else { 0.38 }));
-            return;
-        }
         let strength = if self.dark { 0.30 } else { 0.17 };
         let s = rect.width().max(rect.height());
-        for (x, y, r, c) in [(0.05, 0.0, 0.55, self.accent), (0.95, 0.12, 0.5, Color32::from_rgb(124, 58, 237)), (0.55, 1.05, 0.6, Color32::from_rgb(37, 99, 235))] {
-            blob(p, pos2(rect.left() + x * rect.width(), rect.top() + y * rect.height()), r * s, c.gamma_multiply(strength));
+        for (x, y, r) in [(0.0, 0.0, 0.55), (1.0, 1.0, 0.45)] {
+            blob(p, pos2(rect.left() + x * rect.width(), rect.top() + y * rect.height()), r * s, self.accent.gamma_multiply(strength));
+        }
+        if let Some((tex, a)) = ambient {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            p.image(tex, rect, uv, Color32::WHITE.gamma_multiply(a * if self.dark { 0.42 } else { 0.38 }));
         }
     }
 

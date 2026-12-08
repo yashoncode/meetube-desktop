@@ -131,6 +131,10 @@ pub struct App {
     votes: HashMap<String, (u64, u64)>,
     comments: Comments,
     ambient: Option<(String, egui::TextureHandle)>,
+    /// The hovered card's colours, apart from the playing video's so neither evicts the other.
+    hover_ambient: Option<(String, egui::TextureHandle)>,
+    /// The pointer was on a list's card last frame: the hover tint shows.
+    card_hovered: bool,
     /// The card under the pointer, and since when: held a moment, its video is fetched.
     hover: Option<(String, f64)>,
     /// The page drawn last frame.
@@ -180,6 +184,8 @@ impl App {
             votes: HashMap::new(),
             comments: Comments::default(),
             ambient: None,
+            hover_ambient: None,
+            card_hovered: false,
             hover: None,
             shown: None,
             player: None,
@@ -468,8 +474,13 @@ impl App {
                     self.votes.insert(id, v);
                 }
                 Msg::Ambient(id, img) => {
+                    self.fetching.remove(&format!("a{id}"));
+                    let tex = || self.ctx.load_texture("ambient", img.clone(), egui::TextureOptions::LINEAR);
+                    if self.hover.as_ref().is_some_and(|(h, _)| *h == id) {
+                        self.hover_ambient = Some((id.clone(), tex()));
+                    }
                     if self.now.as_ref().is_some_and(|n| n.video.id == id) {
-                        self.ambient = Some((id, self.ctx.load_texture("ambient", img, egui::TextureOptions::LINEAR)));
+                        self.ambient = Some((id, tex()));
                     }
                 }
                 _ => {}
@@ -740,6 +751,7 @@ impl App {
             }
             let (p, hovered) = grid(ui, &self.list.items);
             picked = p;
+            self.card_hovered = hovered.is_some();
             self.hovering(hovered, now);
             if let Some(e) = &self.list.error {
                 ui.colored_label(ui.visuals().error_fg_color, e);
@@ -1311,6 +1323,16 @@ impl App {
             Some((h, since)) if *h == id => {
                 if now - since > 0.15 {
                     self.fetch(&id);
+                    // On lists the page takes the card's colours (ponytail: one slot, fetched
+                    // again on a second visit; a small cache if hovering back and forth shows).
+                    let list = matches!(self.page(), Page::Home | Page::Search(_) | Page::Channel { .. });
+                    if list && self.hover_ambient.as_ref().is_none_or(|(h, _)| *h != id) && self.fetching.insert(format!("a{id}")) {
+                        let http = self.yt.http.clone();
+                        self.spawn(async move {
+                            let img = ambient(&http, &id).await.unwrap_or_else(|_| egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]));
+                            Msg::Ambient(id, img)
+                        });
+                    }
                 }
             }
             _ => {
@@ -1342,10 +1364,15 @@ impl eframe::App for App {
         let page = self.page();
         let g = Glass::of(ui);
         let ambient = match (&page, &self.ambient, &self.now) {
-            (Page::Watch(v), Some((id, tex)), Some(n)) if *id == v.id && n.video.id == v.id => Some(tex.id()),
-            _ => None,
+            (Page::Watch(v), Some((id, tex)), Some(n)) if *id == v.id && n.video.id == v.id => Some((tex.id(), 1.0)),
+            (Page::Watch(_), ..) => None,
+            _ => self.hover_ambient.as_ref().map(|(id, tex)| {
+                let on = self.card_hovered && self.hover.as_ref().is_some_and(|(h, _)| h == id);
+                (tex.id(), ctx.animate_bool_with_time(egui::Id::unique("hover-tint"), on, 0.4))
+            }),
         };
-        g.backdrop(ui.painter(), ctx.content_rect(), ambient);
+        g.backdrop(ui.painter(), ctx.content_rect(), ambient.filter(|(_, a)| *a > 0.0));
+        self.card_hovered = false;
         if self.fullscreen {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::BLACK)).show(ui, |ui| {
                 let rect = ui.max_rect();
