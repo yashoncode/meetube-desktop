@@ -4,10 +4,70 @@
 
 use std::f32::consts::TAU;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle, Theme, Ui, pos2, vec2};
 
-pub const ACCENT: Color32 = Color32::from_rgb(0xF2, 0x1F, 0x2B);
+/// MeeTube red.
+pub const DEFAULT_ACCENT: [u8; 3] = [0xF2, 0x1F, 0x2B];
+
+/// The accents Settings offers: red, violet, teal, orange, blue, green, pink.
+pub const SWATCHES: [[u8; 3]; 7] = [DEFAULT_ACCENT, [0x7C, 0x4D, 0xFF], [0x00, 0xA6, 0xA6], [0xFF, 0x8A, 0x00], [0x2F, 0x7C, 0xF6], [0x43, 0xA0, 0x47], [0xE9, 0x1E, 0x8C]];
+
+/// The accent the user picked (one window, so one global).
+static ACCENT: AtomicU32 = AtomicU32::new(0xF2_1F_2B);
+
+pub fn set_accent(rgb: [u8; 3]) {
+    ACCENT.store(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]]), Ordering::Relaxed);
+}
+
+pub fn accent() -> Color32 {
+    let [_, r, g, b] = ACCENT.load(Ordering::Relaxed).to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+/// Material's tonal roles from one accent: the container (the accent mixed into the surface,
+/// a little see-through) and the colour of text and icons on it, kept at 4.5:1 or better.
+pub fn tones(accent: Color32, dark: bool) -> (Color32, Color32) {
+    let base = of_accent(dark, Color32::BLACK).base;
+    let surface = if dark { Color32::from_rgb(44, 42, 50) } else { Color32::WHITE };
+    let container = mix(surface, accent, if dark { 0.30 } else { 0.22 }).gamma_multiply(if dark { 0.86 } else { 0.9 });
+    let shown = over(container, base);
+    let toward = if dark { Color32::WHITE } else { Color32::BLACK };
+    let mut t = 0.35;
+    let mut on = mix(accent, toward, t);
+    while contrast(on, shown) < 4.5 && t < 1.0 {
+        t += 0.05;
+        on = mix(accent, toward, t);
+    }
+    (container, on)
+}
+
+/// `a` turned `t` of the way to `b` (opaque colours).
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+/// `top` (premultiplied, maybe see-through) painted over opaque `base`.
+pub fn over(top: Color32, base: Color32) -> Color32 {
+    let k = 1.0 - top.a() as f32 / 255.0;
+    let c = |t: u8, b: u8| (t as f32 + b as f32 * k).round().min(255.0) as u8;
+    Color32::from_rgb(c(top.r(), base.r()), c(top.g(), base.g()), c(top.b(), base.b()))
+}
+
+/// WCAG contrast of two opaque colours.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let lum = |c: Color32| {
+        let f = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
 
 pub mod icon {
     pub const HOME: &str = "\u{E80F}";
@@ -59,10 +119,22 @@ pub struct Glass {
     pub shadow: Color32,
     pub text: Color32,
     pub weak: Color32,
+    pub accent: Color32,
+    /// The accent mixed into the surface: the current page's pill, the picked chip.
+    pub container: Color32,
+    /// Text and icons on `container`.
+    pub on_container: Color32,
 }
 
 pub fn of(dark: bool) -> Glass {
+    let accent = accent();
+    let (container, on_container) = tones(accent, dark);
+    Glass { accent, container, on_container, ..of_accent(dark, accent) }
+}
+
+fn of_accent(dark: bool, accent: Color32) -> Glass {
     let c = Color32::from_rgba_unmultiplied;
+    let (container, on_container) = (accent, Color32::WHITE);
     if dark {
         Glass {
             dark,
@@ -75,6 +147,9 @@ pub fn of(dark: bool) -> Glass {
             shadow: c(0, 0, 0, 96),
             text: Color32::from_rgb(245, 245, 247),
             weak: Color32::from_rgb(160, 160, 170),
+            accent,
+            container,
+            on_container,
         }
     } else {
         Glass {
@@ -88,6 +163,9 @@ pub fn of(dark: bool) -> Glass {
             shadow: c(20, 20, 40, 26),
             text: Color32::from_rgb(28, 28, 30),
             weak: Color32::from_rgb(104, 104, 112),
+            accent,
+            container,
+            on_container,
         }
     }
 }
@@ -104,6 +182,9 @@ pub const OVER_VIDEO: Glass = Glass {
     shadow: Color32::from_rgba_premultiplied(0, 0, 0, 60),
     text: Color32::WHITE,
     weak: Color32::from_rgb(200, 200, 205),
+    accent: Color32::from_rgb(DEFAULT_ACCENT[0], DEFAULT_ACCENT[1], DEFAULT_ACCENT[2]),
+    container: Color32::from_rgba_premultiplied(40, 40, 40, 40),
+    on_container: Color32::WHITE,
 };
 
 impl Glass {
@@ -149,7 +230,7 @@ impl Glass {
         }
         let strength = if self.dark { 0.30 } else { 0.17 };
         let s = rect.width().max(rect.height());
-        for (x, y, r, c) in [(0.05, 0.0, 0.55, ACCENT), (0.95, 0.12, 0.5, Color32::from_rgb(124, 58, 237)), (0.55, 1.05, 0.6, Color32::from_rgb(37, 99, 235))] {
+        for (x, y, r, c) in [(0.05, 0.0, 0.55, self.accent), (0.95, 0.12, 0.5, Color32::from_rgb(124, 58, 237)), (0.55, 1.05, 0.6, Color32::from_rgb(37, 99, 235))] {
             blob(p, pos2(rect.left() + x * rect.width(), rect.top() + y * rect.height()), r * s, c.gamma_multiply(strength));
         }
     }
@@ -159,7 +240,7 @@ impl Glass {
         let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
         let fill = if resp.hovered() { self.hover } else { self.fill };
         self.paint(ui.painter(), rect, size / 2.0, fill);
-        let color = if on { ACCENT } else { self.text };
+        let color = if on { self.accent } else { self.text };
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::new(size * 0.42, FontFamily::Name("icons".into())), color);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
@@ -171,7 +252,7 @@ impl Glass {
         let icon_w = if glyph.is_some() { 24.0 } else { 0.0 };
         let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + icon_w + 30.0, 36.0), Sense::click());
         let fill = match (on, resp.hovered()) {
-            (true, _) => ACCENT,
+            (true, _) => self.accent,
             (false, true) => self.hover,
             (false, false) => self.fill,
         };
@@ -193,7 +274,7 @@ impl Glass {
             resp.mark_changed();
         }
         let t = ui.ctx().animate_bool(resp.id, *on);
-        let track = if *on { ACCENT } else { self.lens.gamma_multiply(2.0) };
+        let track = if *on { self.accent } else { self.lens.gamma_multiply(2.0) };
         ui.painter().rect_filled(rect, 13.0, track);
         self.rim(ui.painter(), rect, 13.0);
         let knob = pos2(egui::lerp(rect.left() + 13.0..=rect.right() - 13.0, t), rect.center().y);
@@ -311,7 +392,7 @@ pub fn style(ctx: &egui::Context) {
             v.text_edit_bg_color = Some(g.fill);
             v.faint_bg_color = g.lens;
             v.weak_text_color = Some(g.weak);
-            v.selection.bg_fill = ACCENT.gamma_multiply(0.8);
+            v.selection.bg_fill = g.accent.gamma_multiply(0.8);
             v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
             v.hyperlink_color = if g.dark { Color32::from_rgb(255, 128, 128) } else { Color32::from_rgb(196, 20, 30) };
             v.widgets.noninteractive.fg_stroke.color = g.text;
@@ -325,5 +406,22 @@ pub fn style(ctx: &egui::Context) {
                 w.expansion = 0.0;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tones_keep_text_readable() {
+        for rgb in SWATCHES.iter().copied().chain([[250, 250, 250], [10, 10, 10]]) {
+            for dark in [true, false] {
+                let accent = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                let (container, on) = tones(accent, dark);
+                let shown = over(container, of(dark).base);
+                assert!(contrast(on, shown) >= 4.5, "{rgb:?} dark={dark}: {:.2}", contrast(on, shown));
+            }
+        }
     }
 }

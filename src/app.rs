@@ -11,7 +11,7 @@ use eframe::glow;
 use egui::text::LayoutJob;
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
-use crate::glass::{self, ACCENT, Glass, OVER_VIDEO, icon};
+use crate::glass::{self, Glass, OVER_VIDEO, icon};
 use crate::mpv;
 use crate::yt::{self, Comment, Segment, Streams, THUMB_UV, Video, Watch, Yt};
 
@@ -100,11 +100,14 @@ struct Settings {
     captions: bool,
     /// 0 follows the system, 1 dark, 2 light.
     theme: usize,
+    accent: [u8; 3],
+    /// The watch page's player the full width of the window.
+    cinema: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, sponsorblock: true, captions: false, theme: 0 }
+        Self { volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, sponsorblock: true, captions: false, theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false }
     }
 }
 
@@ -147,7 +150,6 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         egui_extras::install_image_loaders(&ctx);
         glass::fonts(&ctx);
-        glass::style(&ctx);
         let (tx, rx) = channel();
         let get = |key: &str| cc.storage.and_then(|s| s.get_string(key));
         let history: Vec<Video> = get("history").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
@@ -193,7 +195,10 @@ impl App {
         app
     }
 
+    /// The theme and the accent, as Settings has them.
     fn apply_theme(&self) {
+        glass::set_accent(self.settings.accent);
+        glass::style(&self.ctx);
         self.ctx.set_theme(match self.settings.theme {
             1 => egui::ThemePreference::Dark,
             2 => egui::ThemePreference::Light,
@@ -742,7 +747,7 @@ impl App {
                     self.list_page = None;
                 }
             } else if self.list.loading || self.list.cont.is_some() {
-                let r = ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(28.0).color(ACCENT))).inner;
+                let r = ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(28.0).color(glass::accent()))).inner;
                 if !self.list.loading && ui.is_rect_visible(r.rect) {
                     self.load_more();
                 }
@@ -840,6 +845,21 @@ impl App {
                         self.apply_theme();
                     }
                 });
+                row(ui, "Accent", "The colour of everything picked, playing or on", &mut |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    // Right to left: reversed, so the swatches read in order.
+                    for rgb in glass::SWATCHES.iter().rev() {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        ui.painter().circle_filled(rect.center(), 13.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                        if self.settings.accent == *rgb {
+                            ui.painter().circle_stroke(rect.center(), 16.0, egui::Stroke::new(2.0, g.text));
+                        }
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            self.settings.accent = *rgb;
+                            self.apply_theme();
+                        }
+                    }
+                });
             });
             section(ui, &g, "Playback", |ui| {
                 row(ui, "Preferred quality", "The tallest picture at most this; less if the video has no such", &mut |ui| {
@@ -931,7 +951,7 @@ impl App {
             }
             None => {
                 ui.label(RichText::new(&video.title).font(glass::semibold(21.0)).color(g.text));
-                ui.add(egui::Spinner::new().color(ACCENT));
+                ui.add(egui::Spinner::new().color(g.accent));
                 return None;
             }
         };
@@ -1040,7 +1060,7 @@ impl App {
         }
         // The comments load when this is scrolled to, and page on from there.
         if !mine || self.comments.loading || self.comments.cont.is_some() {
-            let r = ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(24.0).color(ACCENT))).inner;
+            let r = ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(24.0).color(glass::accent()))).inner;
             if ui.is_rect_visible(r.rect) && !(mine && self.comments.loading) {
                 self.load_comments(id);
             }
@@ -1200,7 +1220,7 @@ impl App {
                     .on_hover_text("Quality and speed")
                     .on_hover_cursor(CursorIcon::PointingHand);
                     let has_captions = self.now.as_ref().and_then(|n| self.streams.get(&n.video.id)).and_then(|(_, s)| s.as_ref().ok()).is_some_and(|s| !s.captions.is_empty());
-                    if has_captions && ui.add(egui::Button::new(glass::icon(icon::CC, 17.0).color(if settings.captions { ACCENT } else { Color32::WHITE })).min_size(vec2(32.0, 32.0))).on_hover_text("Captions (C)").on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    if has_captions && ui.add(egui::Button::new(glass::icon(icon::CC, 17.0).color(if settings.captions { glass::accent() } else { Color32::WHITE })).min_size(vec2(32.0, 32.0))).on_hover_text("Captions (C)").on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         action = Some("captions");
                     }
                 });
@@ -1396,7 +1416,7 @@ fn rail_item(ui: &mut Ui, g: &Glass, rect: Rect, glyph: &str, label: &str, on: b
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, 20.0, g.lens);
     }
-    let color = if on { ACCENT } else { g.text };
+    let color = if on { g.accent } else { g.text };
     ui.painter().text(rect.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, glyph, FontId::new(20.0, egui::FontFamily::Name("icons".into())), color);
     ui.painter().text(rect.center() + vec2(0.0, 15.0), Align2::CENTER_CENTER, label, FontId::proportional(11.5), if on { g.text } else { g.weak });
     resp
@@ -1513,10 +1533,10 @@ fn seek_bar(ui: &mut Ui, pos: f64, dur: f64, buffered: f64, segments: &[(f64, f6
     for (s, e) in segments {
         p.rect_filled(Rect::from_min_max(pos2(x(frac(*s)), track.top()), pos2(x(frac(*e)), track.bottom())), 0.0, Color32::from_rgb(0, 212, 0));
     }
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x(played), track.bottom())), 4.0, ACCENT);
+    p.rect_filled(Rect::from_min_max(track.min, pos2(x(played), track.bottom())), 4.0, glass::accent());
     // The playhead glows: a soft red light with a white core.
     let head = pos2(x(played), track.center().y);
-    glass::blob(p, head, if active { 30.0 } else { 22.0 }, ACCENT.gamma_multiply(0.85));
+    glass::blob(p, head, if active { 30.0 } else { 22.0 }, glass::accent().gamma_multiply(0.85));
     p.circle_filled(head, if active { 7.0 } else { 5.5 }, Color32::WHITE);
     if let Some(hover) = resp.hover_pos().filter(|_| dur > 0.0) {
         let t = ((hover.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * dur;
@@ -1633,6 +1653,12 @@ fn video_id(s: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_settings_load() {
+        let s: super::Settings = serde_json::from_str(r#"{"volume":40.0,"theme":2}"#).unwrap();
+        assert_eq!((s.volume, s.theme, s.accent, s.cinema), (40.0, 2, [0xF2, 0x1F, 0x2B], false));
+    }
+
     #[test]
     fn links_and_ids() {
         for s in ["aqz-KE-bpKQ", "https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=3", "https://youtu.be/aqz-KE-bpKQ?si=x", "youtube.com/shorts/aqz-KE-bpKQ"] {
