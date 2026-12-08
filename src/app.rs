@@ -663,27 +663,14 @@ impl App {
             if self.pages.len() > 1 && g.icon_button(ui, icon::BACK, 38.0, false).on_hover_text("Back").clicked() {
                 self.back();
             }
-            let logo = ui
-                .scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.add(egui::Image::new(egui::include_image!("../assets/icon.png")).fit_to_exact_size(vec2(30.0, 30.0)));
-                        ui.label(RichText::new("MeeTube").font(glass::semibold(20.0)).color(g.text));
-                    });
-                })
-                .response;
-            if logo.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                self.go(Page::Home);
-            }
-            // The search capsule, in the middle of what is left.
-            let right = 50.0;
-            let w = (ui.available_width() - right - 24.0).clamp(200.0, 600.0);
-            ui.add_space(((ui.available_width() - right - w) / 2.0).max(0.0));
-            let (rect, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
-            g.paint(ui.painter(), rect, 21.0, g.fill);
-            ui.painter().text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, icon::SEARCH, FontId::new(15.0, egui::FontFamily::Name("icons".into())), g.weak);
-            let edit = Rect::from_min_max(pos2(rect.left() + 42.0, rect.top() + 4.0), pos2(rect.right() - 14.0, rect.bottom() - 4.0));
-            let r = ui.put(edit, egui::TextEdit::singleline(&mut self.query).hint_text("Search").frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(FontId::proportional(15.0)));
+            // Material's search bar: big, round, a brighter surface.
+            let w = (ui.available_width() - 74.0).clamp(200.0, 560.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+            ui.painter().rect_filled(rect, 24.0, g.hover);
+            ui.painter().rect_stroke(rect, 24.0, egui::Stroke::new(1.0, g.outline()), egui::StrokeKind::Inside);
+            ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), Align2::LEFT_CENTER, icon::SEARCH, FontId::new(16.0, egui::FontFamily::Name("icons".into())), g.text);
+            let edit = Rect::from_min_max(pos2(rect.left() + 50.0, rect.top() + 6.0), pos2(rect.right() - 18.0, rect.bottom() - 6.0));
+            let r = ui.put(edit, egui::TextEdit::singleline(&mut self.query).hint_text("Search MeeTube").frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(FontId::proportional(15.0)));
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.trim().is_empty() {
                 // A pasted link plays that video; anything else is a search.
                 let page = match video_id(&self.query).filter(|_| self.query.contains('/')) {
@@ -705,22 +692,30 @@ impl App {
     fn rail(&mut self, ui: &mut Ui) {
         let g = Glass::of(ui);
         let page = self.page();
-        let rect = ui.available_rect_before_wrap();
+        // Material's navigation rail: the full height, see-through, a hairline on its right.
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, 0.0, g.fill);
+        ui.painter().vline(rect.right() - 0.5, rect.y_range(), egui::Stroke::new(1.0, g.outline()));
+        // The heart on an accent tile, level with the search bar; it goes Home.
+        let tile = Rect::from_center_size(pos2(rect.center().x, rect.top() + 38.0), vec2(40.0, 40.0));
+        let resp = ui.interact(tile, ui.scope_id().with("logo"), Sense::click()).on_hover_text("Home").on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().rect_filled(tile, 14.0, g.accent);
+        ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::HEART, FontId::new(18.0, egui::FontFamily::Name("icons".into())), glass::on_accent(g.accent));
+        if resp.clicked() {
+            self.go(Page::Home);
+        }
         let items: [(&str, &str, &str, Page); 3] = [(icon::HOME, icon::HOME_FILL, "Home", Page::Home), (icon::SAVE, icon::SAVED, "Saved", Page::Saved), (icon::HISTORY, icon::HISTORY, "History", Page::History)];
-        let h = 66.0;
-        let pill = Rect::from_min_size(rect.min, vec2(rect.width(), h * items.len() as f32 + 12.0));
-        g.paint(ui.painter(), pill, 26.0, g.fill);
-        let mut y = pill.top() + 6.0;
+        let h = 64.0;
+        let mut y = tile.bottom() + 22.0;
         for (glyph, filled_glyph, label, target) in items {
             let on = page == target;
-            if rail_item(ui, &g, Rect::from_min_size(pos2(pill.left() + 6.0, y), vec2(pill.width() - 12.0, h)), if on { filled_glyph } else { glyph }, label, on).clicked() {
+            if rail_item(ui, &g, Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), h)), if on { filled_glyph } else { glyph }, label, on).clicked() {
                 self.go(target);
             }
             y += h;
         }
-        let settings = Rect::from_min_size(pos2(rect.left(), rect.bottom() - h - 12.0), vec2(rect.width(), h + 12.0));
-        g.paint(ui.painter(), settings, 26.0, g.fill);
-        if rail_item(ui, &g, settings.shrink(6.0), icon::SETTINGS, "Settings", page == Page::Settings).clicked() {
+        let settings = Rect::from_min_size(pos2(rect.left(), rect.bottom() - h - 12.0), vec2(rect.width(), h));
+        if rail_item(ui, &g, settings, icon::SETTINGS, "Settings", page == Page::Settings).clicked() {
             self.go(Page::Settings);
         }
     }
@@ -732,11 +727,15 @@ impl App {
         let chips = self.chips();
         let picked = chips.iter().position(|c| *c == self.chip).unwrap_or(0);
         egui::ScrollArea::horizontal().id_salt("chips").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-            ui.add_space(2.0);
-            if let Some(i) = g.segmented(ui, &chips, picked) {
-                self.chip = chips[i].to_owned();
-                self.reload();
-            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (i, c) in chips.iter().enumerate() {
+                    if g.chip(ui, c, i == picked).clicked() && i != picked {
+                        self.chip = (*c).to_owned();
+                        self.reload();
+                    }
+                }
+            });
         });
         ui.add_space(14.0);
         self.list_view(ui, None);
@@ -777,7 +776,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.heading(if saved { "Saved" } else { "History" });
             let list = if saved { &mut self.saved } else { &mut self.history };
-            if !list.is_empty() && Glass::of(ui).pill(ui, None, "Clear all", false).clicked() {
+            if !list.is_empty() && Glass::of(ui).tonal(ui, None, "Clear all").clicked() {
                 list.clear();
             }
         });
@@ -992,14 +991,15 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let url = format!("https://www.youtube.com/watch?v={}", video.id);
-                if g.pill(ui, Some(icon::GLOBE), "Browser", false).on_hover_text("Open on youtube.com").clicked() {
+                if g.tonal(ui, Some(icon::GLOBE), "Browser").on_hover_text("Open on youtube.com").clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
                 }
-                if g.pill(ui, Some(icon::SHARE), "Share", false).on_hover_text("Copy the link").clicked() {
+                if g.tonal(ui, Some(icon::SHARE), "Share").on_hover_text("Copy the link").clicked() {
                     ui.ctx().copy_text(url);
                 }
                 let saved = self.saved.iter().any(|s| s.id == video.id);
-                if g.pill(ui, Some(if saved { icon::SAVED } else { icon::SAVE }), if saved { "Saved" } else { "Save" }, saved).clicked() {
+                let save = if saved { g.tonal(ui, Some(icon::SAVED), "Saved") } else { g.filled(ui, Some(icon::SAVE), "Save") };
+                if save.clicked() {
                     if saved {
                         self.saved.retain(|s| s.id != video.id);
                     } else {
@@ -1007,8 +1007,7 @@ impl App {
                     }
                 }
                 if let Some((likes, dislikes)) = self.votes.get(&video.id) {
-                    g.pill(ui, Some(icon::DISLIKE), &short(*dislikes), false).on_hover_text("Dislikes (Return YouTube Dislike)");
-                    g.pill(ui, Some(icon::LIKE), &short(*likes), false).on_hover_text("Likes");
+                    g.connected(ui, [(icon::LIKE, &short(*likes), "Likes"), (icon::DISLIKE, &short(*dislikes), "Dislikes (Return YouTube Dislike)")]);
                 }
             });
         });
@@ -1297,9 +1296,8 @@ impl App {
             if btn(&mut child, if paused { icon::PLAY } else { icon::PAUSE }) {
                 action = Some("toggle");
             }
-            let mut job = LayoutJob::simple_singleline(title, FontId::proportional(14.0), g.text);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(child.available_width());
-            child.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(job));
+            let job = LayoutJob::simple_singleline(title, FontId::proportional(14.0), g.text);
+            child.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(job).truncate()));
         });
         match action {
             Some("open") => self.open(Page::Watch(video)),
@@ -1380,14 +1378,9 @@ impl eframe::App for App {
             });
             return;
         }
-        egui::Panel::top("top").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 10 })).show(ui, |ui| self.top_bar(ui));
-        egui::Panel::left("rail")
-            .resizable(false)
-            .show_separator_line(false)
-            .exact_size(104.0)
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 18, right: 10, top: 8, bottom: 18 }))
-            .show(ui, |ui| self.rail(ui));
-        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 22, top: 10, bottom: 0 })).show(ui, |ui| match &page {
+        egui::Panel::left("rail").resizable(false).show_separator_line(false).exact_size(88.0).frame(egui::Frame::NONE).show(ui, |ui| self.rail(ui));
+        egui::Panel::top("top").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, right: 18, top: 14, bottom: 10 })).show(ui, |ui| self.top_bar(ui));
+        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, right: 22, top: 10, bottom: 0 })).show(ui, |ui| match &page {
             Page::Home => self.home(ui),
             Page::Search(q) => {
                 ui.label(RichText::new(format!("Results for \u{201c}{q}\u{201d}")).font(glass::semibold(20.0)).color(g.text));
@@ -1429,23 +1422,26 @@ fn of_ctx(ctx: &egui::Context) -> Glass {
 fn section(ui: &mut Ui, g: &Glass, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.label(RichText::new(title).font(glass::semibold(15.0)).color(g.weak));
     ui.add_space(6.0);
-    g.card(ui, 22, 18, |ui| {
+    g.card(ui, 20, 18, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
     ui.add_space(20.0);
 }
 
+/// A rail destination: the icon in a pill (the container colour when current), the label under.
 fn rail_item(ui: &mut Ui, g: &Glass, rect: Rect, glyph: &str, label: &str, on: bool) -> egui::Response {
     let resp = ui.interact(rect, ui.scope_id().with(("rail", label)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let pill = Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), vec2(56.0, 32.0));
     if on {
-        g.paint(ui.painter(), rect, 20.0, if g.dark { g.lens } else { Color32::WHITE });
+        ui.painter().rect_filled(pill, 16.0, g.container);
     } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 20.0, g.lens);
+        ui.painter().rect_filled(pill, 16.0, g.text.gamma_multiply(0.08));
     }
-    let color = if on { g.accent } else { g.text };
-    ui.painter().text(rect.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, glyph, FontId::new(20.0, egui::FontFamily::Name("icons".into())), color);
-    ui.painter().text(rect.center() + vec2(0.0, 15.0), Align2::CENTER_CENTER, label, FontId::proportional(11.5), if on { g.text } else { g.weak });
+    let color = if on { g.on_container } else { g.text };
+    ui.painter().text(pill.center(), Align2::CENTER_CENTER, glyph, FontId::new(19.0, egui::FontFamily::Name("icons".into())), color);
+    let font = if on { glass::semibold(12.0) } else { FontId::proportional(12.0) };
+    ui.painter().text(pos2(rect.center().x, pill.bottom() + 12.0), Align2::CENTER_CENTER, label, font, if on { g.text } else { g.weak });
     resp
 }
 
@@ -1481,7 +1477,7 @@ fn related_list(ui: &mut Ui, items: &[Video]) -> (Option<Video>, Option<String>)
         let w = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 104.0), Sense::click());
         if resp.hovered() {
-            g.paint(ui.painter(), rect.expand(4.0), 16.0, g.hover);
+            ui.painter().rect_filled(rect.expand(4.0), 16.0, g.hover);
             hovered = Some(v.id.clone());
         }
         let thumb_rect = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(170.0, 96.0));
@@ -1505,9 +1501,9 @@ fn card(ui: &mut Ui, v: &Video, w: f32) -> egui::Response {
     let thumb_h = w * 9.0 / 16.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, thumb_h + 92.0), Sense::click());
     if resp.hovered() {
-        g.paint(ui.painter(), rect.expand(7.0), 24.0, g.hover);
+        ui.painter().rect_filled(rect.expand(8.0), 20.0, g.hover);
     }
-    thumb(ui, v, Rect::from_min_size(rect.min, vec2(w, thumb_h)), 18);
+    thumb(ui, v, Rect::from_min_size(rect.min, vec2(w, thumb_h)), 14);
     let text = Rect::from_min_max(pos2(rect.left() + 4.0, rect.top() + thumb_h + 12.0), rect.max);
     let mut child = ui.new_child(UiBuilder::new().max_rect(text));
     child.horizontal_top(|ui| {
@@ -1530,7 +1526,7 @@ fn thumb(ui: &mut Ui, v: &Video, rect: Rect, radius: u8) {
     if !v.length.is_empty() {
         let galley = ui.painter().layout_no_wrap(v.length.clone(), glass::semibold(12.0), Color32::WHITE);
         let badge = Rect::from_min_size(rect.right_bottom() - galley.size() - vec2(18.0, 14.0), galley.size() + vec2(12.0, 6.0));
-        OVER_VIDEO.paint(ui.painter(), badge, badge.height() / 2.0, OVER_VIDEO.fill);
+        ui.painter().rect_filled(badge, 8.0, OVER_VIDEO.fill);
         ui.painter().galley(badge.min + vec2(6.0, 3.0), galley, Color32::WHITE);
     }
 }

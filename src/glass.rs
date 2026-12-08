@@ -95,6 +95,9 @@ pub mod icon {
     pub const SUN: &str = "\u{E706}";
     pub const MOON: &str = "\u{E708}";
     pub const SKIP: &str = "\u{EB9D}";
+    pub const CHECK: &str = "\u{E73E}";
+    pub const HEART: &str = "\u{EB52}";
+    pub const CINEMA: &str = "\u{E799}";
 }
 
 pub fn icon(glyph: &str, size: f32) -> RichText {
@@ -212,15 +215,7 @@ impl Glass {
         p.with_clip_rect(top.intersect(p.clip_rect())).rect_stroke(rect, r, Stroke::new(1.0, self.rim), StrokeKind::Inside);
     }
 
-    /// A glass card around what `add` lays out.
-    pub fn card<R>(&self, ui: &mut Ui, radius: u8, margin: i8, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
-        let r = egui::Frame::new().fill(self.fill).corner_radius(radius).inner_margin(margin).shadow(self.shadow()).show(ui, add);
-        self.rim(ui.painter(), r.response.rect, radius as f32);
-        r
-    }
-
-    /// The colour behind the glass: the accent glowing softly from two corners, and over it
-    /// a video's own colours (`ambient`: a few pixels stretched over the window, at an opacity).
+    /// A see-through card with a hairline outline around what `add` lays out.
     pub fn backdrop(&self, p: &Painter, rect: Rect, ambient: Option<(egui::TextureId, f32)>) {
         p.rect_filled(rect, 0.0, self.base);
         let strength = if self.dark { 0.30 } else { 0.17 };
@@ -234,79 +229,169 @@ impl Glass {
         }
     }
 
-    /// A round glass button with an icon; `on` tints it with the accent.
+    pub fn card<R>(&self, ui: &mut Ui, radius: u8, margin: i8, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+        egui::Frame::new().fill(self.fill).stroke(Stroke::new(1.0, self.outline())).corner_radius(radius).inner_margin(margin).show(ui, add)
+    }
+
+    /// Material's outline: quiet, but there in both themes.
+    pub fn outline(&self) -> Color32 {
+        self.text.gamma_multiply(if self.dark { 0.16 } else { 0.18 })
+    }
+
+    /// Material's state layer: `ink` faintly over whatever is hovered.
+    fn state(&self, p: &Painter, rect: Rect, r: CornerRadius, ink: Color32, resp: &Response) {
+        if resp.hovered() {
+            p.rect_filled(rect, r, ink.gamma_multiply(if resp.is_pointer_button_down_on() { 0.14 } else { 0.08 }));
+        }
+    }
+
+    /// A round icon button with no surface of its own; `on` tints it with the accent.
     pub fn icon_button(&self, ui: &mut Ui, glyph: &str, size: f32, on: bool) -> Response {
         let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-        let fill = if resp.hovered() { self.hover } else { self.fill };
-        self.paint(ui.painter(), rect, size / 2.0, fill);
+        self.state(ui.painter(), rect, CornerRadius::from(size / 2.0), self.text, &resp);
         let color = if on { self.accent } else { self.text };
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::new(size * 0.42, FontFamily::Name("icons".into())), color);
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::new(size * 0.45, FontFamily::Name("icons".into())), color);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
-    /// A glass pill with an optional icon and a label.
-    pub fn pill(&self, ui: &mut Ui, glyph: Option<&str>, label: &str, on: bool) -> Response {
-        let font = FontId::proportional(14.0);
-        let galley = ui.painter().layout_no_wrap(label.to_owned(), font, if on { Color32::WHITE } else { self.text });
-        let icon_w = if glyph.is_some() { 24.0 } else { 0.0 };
-        let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + icon_w + 30.0, 36.0), Sense::click());
-        let fill = match (on, resp.hovered()) {
-            (true, _) => self.accent,
-            (false, true) => self.hover,
-            (false, false) => self.fill,
-        };
-        self.paint(ui.painter(), rect, 18.0, fill);
-        let mut x = rect.left() + 15.0;
+    /// A Material button in `rect`: icon and label in `ink` on `fill`.
+    fn button_at(&self, ui: &mut Ui, rect: Rect, resp: &Response, glyph: Option<&str>, label: &str, fill: Color32, ink: Color32, r: CornerRadius) {
+        let p = ui.painter();
+        p.rect_filled(rect, r, fill);
+        self.state(p, rect, r, ink, resp);
+        let galley = p.layout_no_wrap(label.to_owned(), semibold(14.0), ink);
+        let w = galley.size().x + if glyph.is_some() { 26.0 } else { 0.0 };
+        let mut x = rect.center().x - w / 2.0;
         if let Some(g) = glyph {
-            ui.painter().text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, g, FontId::new(15.0, FontFamily::Name("icons".into())), if on { Color32::WHITE } else { self.text });
-            x += icon_w;
+            p.text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, g, FontId::new(16.0, FontFamily::Name("icons".into())), ink);
+            x += 26.0;
         }
-        ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, self.text);
+        p.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
+    }
+
+    fn button(&self, ui: &mut Ui, glyph: Option<&str>, label: &str, fill: Color32, ink: Color32) -> Response {
+        let w = ui.painter().layout_no_wrap(label.to_owned(), semibold(14.0), ink).size().x + if glyph.is_some() { 26.0 } else { 0.0 } + 36.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+        self.button_at(ui, rect, &resp, glyph, label, fill, ink, CornerRadius::same(20));
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
-    /// An iOS-style switch.
+    /// A tonal button: the accent's container colour.
+    pub fn tonal(&self, ui: &mut Ui, glyph: Option<&str>, label: &str) -> Response {
+        self.button(ui, glyph, label, self.container, self.on_container)
+    }
+
+    /// A filled button: the accent itself, for the one action that matters most.
+    pub fn filled(&self, ui: &mut Ui, glyph: Option<&str>, label: &str) -> Response {
+        self.button(ui, glyph, label, self.accent, on_accent(self.accent))
+    }
+
+    /// Two tonal buttons joined into one (round outside, nearly square where they meet):
+    /// each is (icon, label, tooltip).
+    pub fn connected(&self, ui: &mut Ui, items: [(&str, &str, &str); 2]) -> [Response; 2] {
+        let font = semibold(14.0);
+        let ws = items.map(|(_, l, _)| ui.painter().layout_no_wrap(l.to_owned(), font.clone(), self.text).size().x + 26.0 + 32.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(ws[0] + ws[1] + 2.0, 40.0), Sense::hover());
+        let halves = [Rect::from_min_size(rect.min, vec2(ws[0], 40.0)), Rect::from_min_max(pos2(rect.right() - ws[1], rect.top()), rect.max)];
+        let corners = [CornerRadius { nw: 20, sw: 20, ne: 6, se: 6 }, CornerRadius { nw: 6, sw: 6, ne: 20, se: 20 }];
+        [0, 1].map(|i| {
+            let (glyph, label, tip) = items[i];
+            let resp = ui.interact(halves[i], ui.scope_id().with(("connected", label, i)), Sense::click());
+            self.button_at(ui, halves[i], &resp, Some(glyph), label, self.container, self.on_container, corners[i]);
+            resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+        })
+    }
+
+    /// A filter chip: outlined; picked, it takes the container colour and a check.
+    pub fn chip(&self, ui: &mut Ui, label: &str, on: bool) -> Response {
+        let (font, ink) = if on { (semibold(13.5), self.on_container) } else { (FontId::proportional(13.5), self.text) };
+        let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
+        let check = if on { 22.0 } else { 0.0 };
+        let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + check + 28.0, 32.0), Sense::click());
+        let p = ui.painter();
+        let r = CornerRadius::same(8);
+        if on {
+            p.rect_filled(rect, r, self.container);
+        } else {
+            p.rect_filled(rect, r, self.fill);
+            p.rect_stroke(rect, r, Stroke::new(1.0, self.outline()), StrokeKind::Inside);
+        }
+        self.state(p, rect, r, ink, &resp);
+        let mut x = rect.left() + 14.0;
+        if on {
+            p.text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, icon::CHECK, FontId::new(13.0, FontFamily::Name("icons".into())), ink);
+            x += check;
+        }
+        p.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// Material's switch: an outlined track with a small thumb when off; filled with the
+    /// accent, a larger thumb and a check when on.
     pub fn switch(&self, ui: &mut Ui, on: &mut bool) -> Response {
-        let (rect, mut resp) = ui.allocate_exact_size(vec2(46.0, 26.0), Sense::click());
+        let (rect, mut resp) = ui.allocate_exact_size(vec2(52.0, 32.0), Sense::click());
         if resp.clicked() {
             *on = !*on;
             resp.mark_changed();
         }
         let t = ui.ctx().animate_bool(resp.id, *on);
-        let track = if *on { self.accent } else { self.lens.gamma_multiply(2.0) };
-        ui.painter().rect_filled(rect, 13.0, track);
-        self.rim(ui.painter(), rect, 13.0);
-        let knob = pos2(egui::lerp(rect.left() + 13.0..=rect.right() - 13.0, t), rect.center().y);
-        ui.painter().add(Shadow { offset: [0, 2], blur: 6, spread: 0, color: Color32::from_black_alpha(60) }.as_shape(Rect::from_center_size(knob, vec2(22.0, 22.0)), 11));
-        ui.painter().circle_filled(knob, 11.0, Color32::WHITE);
+        let p = ui.painter();
+        if *on {
+            p.rect_filled(rect, 16.0, self.accent);
+        } else {
+            p.rect_filled(rect, 16.0, self.fill);
+            p.rect_stroke(rect, 16.0, Stroke::new(2.0, self.weak), StrokeKind::Inside);
+        }
+        let knob = pos2(egui::lerp(rect.left() + 16.0..=rect.right() - 16.0, t), rect.center().y);
+        let size = egui::lerp(8.0..=12.0, t) + if resp.hovered() { 1.0 } else { 0.0 };
+        p.circle_filled(knob, size, if *on { on_accent(self.accent) } else { self.weak });
+        if t > 0.5 {
+            p.text(knob, egui::Align2::CENTER_CENTER, icon::CHECK, FontId::new(12.0, FontFamily::Name("icons".into())), self.accent);
+        }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
-    /// A segmented control on a glass track; the option picked, when it changes.
+    /// Material's segmented buttons: outlined, the picked one in the container colour with a
+    /// check. The option picked, when it changes.
     pub fn segmented(&self, ui: &mut Ui, options: &[&str], picked: usize) -> Option<usize> {
         let font = FontId::proportional(14.0);
-        let galleys: Vec<_> = options.iter().map(|o| ui.painter().layout_no_wrap((*o).to_owned(), font.clone(), self.text)).collect();
-        let w: f32 = galleys.iter().map(|g| g.size().x + 28.0).sum::<f32>() + 8.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
-        self.paint(ui.painter(), rect, 19.0, self.fill);
-        let mut x = rect.left() + 4.0;
+        let galleys: Vec<_> = options.iter().map(|o| ui.painter().layout_no_wrap((*o).to_owned(), font.clone(), self.text).size().x).collect();
+        let seg_w: Vec<f32> = galleys.iter().enumerate().map(|(i, w)| w + 32.0 + if i == picked { 22.0 } else { 0.0 }).collect();
+        let (rect, _) = ui.allocate_exact_size(vec2(seg_w.iter().sum(), 38.0), Sense::hover());
+        let mut x = rect.left();
         let mut out = None;
-        for (i, g) in galleys.into_iter().enumerate() {
-            let seg = Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(g.size().x + 28.0, 30.0));
+        let last = options.len() - 1;
+        for (i, w) in seg_w.into_iter().enumerate() {
+            let seg = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+            let r = CornerRadius { nw: if i == 0 { 19 } else { 0 }, sw: if i == 0 { 19 } else { 0 }, ne: if i == last { 19 } else { 0 }, se: if i == last { 19 } else { 0 } };
             let resp = ui.interact(seg, ui.scope_id().with(("seg", options[i])), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if i == picked {
-                self.paint(ui.painter(), seg, 15.0, if self.dark { self.lens } else { Color32::WHITE });
-            } else if resp.hovered() {
-                ui.painter().rect_filled(seg, 15.0, self.lens);
+            let on = i == picked;
+            let ink = if on { self.on_container } else { self.text };
+            let p = ui.painter();
+            p.rect_filled(seg, r, if on { self.container } else { self.fill });
+            self.state(p, seg, r, ink, &resp);
+            let mut tx = seg.left() + 16.0;
+            if on {
+                p.text(pos2(tx, seg.center().y), egui::Align2::LEFT_CENTER, icon::CHECK, FontId::new(13.0, FontFamily::Name("icons".into())), ink);
+                tx += 22.0;
             }
-            ui.painter().galley(seg.center() - g.size() / 2.0, g, self.text);
-            if resp.clicked() && i != picked {
+            p.text(pos2(tx, seg.center().y), egui::Align2::LEFT_CENTER, options[i], if on { semibold(14.0) } else { font.clone() }, ink);
+            if i > 0 {
+                p.vline(seg.left(), seg.y_range(), Stroke::new(1.0, self.outline()));
+            }
+            if resp.clicked() && !on {
                 out = Some(i);
             }
             x = seg.right();
         }
+        ui.painter().rect_stroke(rect, 19.0, Stroke::new(1.0, self.outline()), StrokeKind::Inside);
         out
     }
+}
+
+/// Text and icons on the accent: white, or black on an accent too light for white.
+pub fn on_accent(accent: Color32) -> Color32 {
+    if contrast(Color32::WHITE, accent) >= 3.0 { Color32::WHITE } else { Color32::BLACK }
 }
 
 /// A soft round glow: the colour at the centre fading out to nothing at radius `r`.
