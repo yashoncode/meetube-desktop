@@ -593,6 +593,9 @@ impl App {
             }
             self.set_fullscreen(!self.fullscreen);
         }
+        if pressed(Key::T) && matches!(self.page(), Page::Watch(_)) {
+            self.settings.cinema = !self.settings.cinema;
+        }
         if pressed(Key::M) {
             self.settings.muted = !self.settings.muted;
             self.apply_audio();
@@ -909,46 +912,83 @@ impl App {
     fn watch_page(&mut self, ui: &mut Ui, video: &Video) {
         let wide = ui.available_width() > 1100.0;
         let window_h = ui.ctx().content_rect().height();
-        let watch = self.watches.get(&video.id).map(|w| w.as_ref().map(|w| (w.related.clone(), w.channel_id.clone(), w.channel.clone())).map_err(Clone::clone));
+        let watch = self.watches.get(&video.id).map(|w| w.as_ref().map(|w| w.related.clone()).map_err(Clone::clone));
+        let related = match &watch {
+            Some(Ok(r)) => r.as_slice(),
+            _ => &[],
+        };
         let mut picked = None;
         let now = ui.input(|i| i.time);
-        if wide {
-            egui::Panel::right("related").resizable(false).show_separator_line(false).exact_size(390.0).frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, ..Default::default() })).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("related").auto_shrink(false).show(ui, |ui| {
-                    ui.label(RichText::new("Up next").font(glass::semibold(17.0)).color(Glass::of(ui).text));
-                    ui.add_space(8.0);
-                    if let Some(Ok((related, ..))) = &watch {
-                        let (p, hovered) = related_list(ui, related);
-                        picked = p;
-                        self.hovering(hovered, now);
+        if self.settings.cinema {
+            // The video on a black band the full width, letterboxed; under it the page, centred.
+            egui::ScrollArea::vertical().id_salt("watch").auto_shrink(false).show(ui, |ui| {
+                let w = ui.available_width();
+                let h = (w * 9.0 / 16.0).min(window_h * 0.78);
+                let (band, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                ui.painter().rect_filled(band, 0.0, Color32::BLACK);
+                self.player_view(ui, Rect::from_center_size(band.center(), vec2((h * 16.0 / 9.0).min(w), h)), 0.0);
+                ui.add_space(16.0);
+                let col = (w - 44.0).min(1280.0);
+                let beside = col > 1000.0;
+                ui.horizontal_top(|ui| {
+                    ui.add_space((w - col) / 2.0);
+                    let main = if beside { col - 412.0 } else { col };
+                    ui.allocate_ui_with_layout(vec2(main, 0.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(main);
+                        picked = self.details(ui, video);
+                        if !beside {
+                            ui.add_space(18.0);
+                            picked = picked.take().or(self.up_next(ui, related, now));
+                        }
+                        ui.add_space(18.0);
+                        self.comments_view(ui, &video.id);
+                    });
+                    if beside {
+                        ui.add_space(14.0);
+                        ui.allocate_ui_with_layout(vec2(390.0, 0.0), Layout::top_down(Align::Min), |ui| {
+                            ui.set_width(390.0);
+                            picked = picked.take().or(self.up_next(ui, related, now));
+                        });
                     }
                 });
             });
-        }
-        egui::ScrollArea::vertical().id_salt("watch").auto_shrink(false).show(ui, |ui| {
-            let w = ui.available_width();
-            let (rect, _) = ui.allocate_exact_size(vec2(w, (w * 9.0 / 16.0).min(window_h * 0.74)), Sense::hover());
-            self.player_view(ui, rect, 22.0);
-            ui.add_space(16.0);
-            if let Some(v) = self.details(ui, video) {
-                picked = Some(v);
+        } else {
+            if wide {
+                egui::Panel::right("related").resizable(false).show_separator_line(false).exact_size(390.0).frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, ..Default::default() })).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("related").auto_shrink(false).show(ui, |ui| picked = self.up_next(ui, related, now));
+                });
             }
-            if !wide && let Some(Ok((related, ..))) = &watch {
-                ui.add_space(18.0);
-                ui.label(RichText::new("Up next").font(glass::semibold(17.0)).color(Glass::of(ui).text));
-                ui.add_space(8.0);
-                let (p, hovered) = related_list(ui, related);
-                if p.is_some() {
-                    picked = p;
+            egui::ScrollArea::vertical().id_salt("watch").auto_shrink(false).show(ui, |ui| {
+                let w = ui.available_width();
+                let (rect, _) = ui.allocate_exact_size(vec2(w, (w * 9.0 / 16.0).min(window_h * 0.74)), Sense::hover());
+                self.player_view(ui, rect, 22.0);
+                ui.add_space(16.0);
+                if let Some(v) = self.details(ui, video) {
+                    picked = Some(v);
                 }
-                self.hovering(hovered, now);
-            }
-            ui.add_space(18.0);
-            self.comments_view(ui, &video.id);
-        });
+                if !wide {
+                    ui.add_space(18.0);
+                    picked = picked.take().or(self.up_next(ui, related, now));
+                }
+                ui.add_space(18.0);
+                self.comments_view(ui, &video.id);
+            });
+        }
         if let Some(v) = picked {
             self.open(Page::Watch(v));
         }
+    }
+
+    /// "Up next" and its list. The video picked.
+    fn up_next(&mut self, ui: &mut Ui, related: &[Video], now: f64) -> Option<Video> {
+        if related.is_empty() {
+            return None;
+        }
+        ui.label(RichText::new("Up next").font(glass::semibold(17.0)).color(Glass::of(ui).text));
+        ui.add_space(8.0);
+        let (picked, hovered) = related_list(ui, related);
+        self.hovering(hovered, now);
+        picked
     }
 
     /// Title, channel, actions and description. A video picked (none here, but a channel opens).
@@ -1269,6 +1309,7 @@ impl App {
             }
             Some("full") => self.set_fullscreen(!self.fullscreen),
             Some("captions") => self.toggle_captions(),
+            Some("cinema") => self.settings.cinema = !self.settings.cinema,
             _ => {}
         }
     }
@@ -1391,9 +1432,14 @@ impl eframe::App for App {
             });
             return;
         }
-        egui::Panel::left("rail").resizable(false).show_separator_line(false).exact_size(88.0).frame(egui::Frame::NONE).show(ui, |ui| self.rail(ui));
+        // Cinema mode: no rail, and the watch page runs edge to edge.
+        let cinema = self.settings.cinema && matches!(page, Page::Watch(_));
+        if !cinema {
+            egui::Panel::left("rail").resizable(false).show_separator_line(false).exact_size(88.0).frame(egui::Frame::NONE).show(ui, |ui| self.rail(ui));
+        }
+        let side: i8 = if cinema { 0 } else { 22 };
         egui::Panel::top("top").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, right: 18, top: 14, bottom: 10 })).show(ui, |ui| self.top_bar(ui));
-        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, right: 22, top: 10, bottom: 0 })).show(ui, |ui| match &page {
+        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: side, right: side, top: 10, bottom: 0 })).show(ui, |ui| match &page {
             Page::Home => self.home(ui),
             Page::Search(q) => {
                 ui.label(RichText::new(format!("Results for \u{201c}{q}\u{201d}")).font(glass::semibold(20.0)).color(g.text));
