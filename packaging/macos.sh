@@ -1,40 +1,41 @@
 #!/usr/bin/env bash
 # Builds MeeTube for macOS into target/dist: MeeTube.app with libmpv in it, in a disk image. Not signed by
 # Apple: the first start has to be allowed in System Settings.
+# For this Mac's kind, or the one named: arm64 or x86_64. Apple silicon needs Rosetta to try the Intel one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
-# It runs on this macOS and later: Homebrew's libraries are made for it.
-macos=$(sw_vers -productVersion | cut -d. -f1)
-name=MeeTube-$version-macos$macos-$(uname -m)
+arch=${1:-$(uname -m)}
+# libmpv and all it needs, as the IINA player ships them: Homebrew has none for Intel any more. IINA keeps only
+# the newest. When it has newer ones the sum is another: try the app with them, then put the new sum here.
+case "$arch" in
+    arm64) target=aarch64-apple-darwin sum=b7b76c4ad98cb57d232abb6c1abd4eb4bc6334b0ef9d85bceeb695e0b57971ce ;;
+    x86_64) target=x86_64-apple-darwin sum=b36e1396d8a1a5e9a2d39caae846467cb944e8f302e3f4e042d6290fa6a1ea0d ;;
+    *) echo "no such Mac: $arch" >&2; exit 1 ;;
+esac
+# What those libraries are made for.
+export MACOSX_DEPLOYMENT_TARGET=12.0
+name=MeeTube-$version-macos-$arch
 dist=target/dist
 app=$dist/image/MeeTube.app/Contents
-rm -rf "$dist"
+rm -rf "$dist/image" "$dist/icon.iconset" "$dist/$name".*
 mkdir -p "$app/MacOS" "$app/Frameworks" "$app/Resources"
 
-brew install mpv dylibbundler
-cargo build --release --locked
-cp target/release/meetube "$app/MacOS/"
-cp LICENSE THIRD_PARTY.md assets/fonts/OFL.txt "$app/Resources/"
-
-# libmpv, and all it needs that isn't the system's.
-cp "$(brew --prefix mpv)/lib/libmpv.2.dylib" "$app/Frameworks/"
-chmod u+w "$app/Frameworks/libmpv.2.dylib"
-# dylibbundler names the libraries it copies, but not this one.
-install_name_tool -id @loader_path/libmpv.2.dylib "$app/Frameworks/libmpv.2.dylib"
-dylibbundler -of -b -x "$app/Frameworks/libmpv.2.dylib" -d "$app/Frameworks/" -p @loader_path/ < /dev/null
-if otool -L "$app"/Frameworks/*.dylib | grep -E '^\s+(/opt/homebrew|/usr/local)'; then
-    echo 'a library still points outside the app' >&2
+libs=https://iina.io/dylibs/$arch
+curl -fsS --retry 5 "$libs/filelist.txt" | tr -d '\r' | grep -E '^lib[A-Za-z0-9_.-]+\.dylib$' | sed "s|^|$libs/|" |
+    (cd "$app/Frameworks" && xargs curl -fsS --retry 5 --remote-name-all)
+got=$(cd "$app/Frameworks" && ls | LC_ALL=C sort | xargs cat | shasum -a 256 | cut -d' ' -f1)
+if [ "$got" != "$sum" ]; then
+    echo "IINA's libraries for $arch are not the ones tried: $got" >&2
     exit 1
 fi
-# dylibbundler turns every search path into the same one, and macOS loads no library that has one twice.
-for lib in "$app"/Frameworks/*.dylib; do
-    otool -l "$lib" | grep LC_RPATH > /dev/null || continue
-    for path in @loader_path/ /usr/lib/swift; do
-        while install_name_tool -delete_rpath "$path" "$lib" 2> /dev/null; do :; done
-    done
-    install_name_tool -add_rpath @loader_path/ -add_rpath /usr/lib/swift "$lib"
-done
+# They look for each other beside this one.
+install_name_tool -add_rpath @loader_path/ "$app/Frameworks/libmpv.2.dylib"
+
+rustup target add "$target"
+cargo build --release --locked --target "$target"
+cp "target/$target/release/meetube" "$app/MacOS/"
+cp LICENSE THIRD_PARTY.md assets/fonts/OFL.txt "$app/Resources/"
 
 icons=$dist/icon.iconset
 mkdir "$icons"
@@ -55,7 +56,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
-<key>LSMinimumSystemVersion</key><string>$macos.0</string>
+<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
@@ -64,7 +65,7 @@ PLIST
 codesign --force --deep --sign - "$dist/image/MeeTube.app"
 codesign --verify --deep "$dist/image/MeeTube.app"
 # The player has to load from inside the app.
-cc -x c -o "$dist/load" - <<'C'
+cc -arch "$arch" -x c -o "$dist/load" - <<'C'
 #include <dlfcn.h>
 #include <stdio.h>
 int main(int n, char **a) {

@@ -1,12 +1,11 @@
-# The Apple silicon build on codemagic.io, for when GitHub has no free Mac (.github/workflows/macos.yml).
+# Both Mac builds on codemagic.io, for when GitHub has no free Mac (.github/workflows/macos.yml).
 # Only by hand: nothing here starts it.
 workflows:
   macos:
-    name: macOS, Apple silicon
+    name: macOS, Apple silicon and Intel
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      # The one with macOS 15: the app runs on the macOS it is built on, and later.
       xcode: 16.4
       vars:
         RUST: 1.98.1
@@ -22,8 +21,12 @@ workflows:
         script: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         script: cargo test --locked
-      - name: Build
-        script: bash packaging/macos.sh
+      - name: Build for Apple silicon
+        script: bash packaging/macos.sh arm64
+      - name: Build for Intel
+        script: |
+          softwareupdate --install-rosetta --agree-to-license
+          bash packaging/macos.sh x86_64
     artifacts:
       - target/dist/*.dmg
       - target/dist/*.sha256

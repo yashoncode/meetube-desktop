@@ -28,8 +28,8 @@
 | Windows 10 or 11, 64 bit | `MeeTube-…-windows-x64-setup.exe` |
 | The same, without installing | `MeeTube-…-windows-x64.zip` |
 | Linux, 64 bit (x86_64) | `MeeTube-…-linux-x86_64.tar.gz` |
-| Mac with Apple silicon (M1 or later) | `MeeTube-…-macos15-arm64.dmg`, or `macos26` on macOS 26 |
-| Mac with Intel, macOS 15 or later | `MeeTube-…-macos15-x86_64.dmg` |
+| Mac with Apple silicon (M1 or later), macOS 12 or later | `MeeTube-…-macos-arm64.dmg` |
+| Mac with Intel, macOS 12 or later | `MeeTube-…-macos-x86_64.dmg` |
 
 This is a beta. Linux and macOS are little tried, and **signing in works only on Windows for now.**
 

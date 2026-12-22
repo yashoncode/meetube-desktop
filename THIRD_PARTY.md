@@ -30,6 +30,12 @@ Source: [mpv at 55d3feb45c](https://github.com/mpv-player/mpv/tree/55d3feb45c), 
 [build scripts](https://github.com/shinchiro/mpv-winbuild-cmake) that fetch and build everything
 else in it. The DLL can be replaced with any other libmpv 2 build.
 
+The macOS downloads have libmpv 0.42.0 with FFmpeg 9.0.2 and the other libraries it needs, each a file of its own
+in `MeeTube.app/Contents/Frameworks`, as the [IINA](https://github.com/iina/iina) player ships them at
+`iina.io/dylibs`. `packaging/macos.sh` downloads them and checks their SHA-256. They are GPL too.
+Source: [mpv 0.42.0](https://github.com/mpv-player/mpv/tree/v0.42.0), [FFmpeg](https://ffmpeg.org/download.html),
+and IINA's repository for how they are built.
+
 ## Services
 
 SponsorBlock's data is [CC BY-NC-SA 4.0](https://github.com/ajayyy/SponsorBlock/wiki/Database-and-API-License),
