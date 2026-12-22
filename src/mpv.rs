@@ -46,6 +46,8 @@ const OPTIONS: &[(&str, &str)] = &[
     ("demuxer-max-back-bytes", "16MiB"),
     ("demuxer-readahead-secs", "20"),
     ("stream-lavf-o", "reconnect=1,reconnect_delay_max=4"),
+    // YouTube slows down a request for a whole file to little more than it plays at; a piece it sends at once.
+    ("curl-max-request-size", "1MiB"),
     ("network-timeout", "15"),
     ("audio-client-name", "MeeTube"),
     ("volume-max", "200"),
@@ -196,6 +198,15 @@ pub struct Player {
     seen: (f64, f64),
     /// The video asked for is the one mpv has: until then what it says is about the last one.
     loaded: bool,
+    /// Where it was asked to start, until it has.
+    from: Option<f64>,
+}
+
+/// Where a video was cut off, if it was: refused what comes next, mpv says it is at the end, and
+/// refused the place it was to start `from`, it plays from the beginning.
+fn cut(from: Option<f64>, pos: f64, dur: f64, eof: bool) -> Option<f64> {
+    // The keyframe before `from` is a few seconds away at most.
+    from.filter(|f| pos + 30.0 < *f).or((eof && dur - pos > 5.0).then_some(pos))
 }
 
 impl Player {
@@ -236,7 +247,7 @@ impl Player {
                 return Err(format!("mpv can't draw in this window: {}", error(api, r)));
             }
             (api.render_context_set_update_callback)(render, Some(repaint), wake_ptr);
-            Ok(Self { api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0), loaded: false })
+            Ok(Self { api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0), loaded: false, from: None })
         }
     }
 
@@ -290,14 +301,16 @@ impl Player {
         }
     }
 
-    /// Plays a DASH pair: the picture from `video`, the sound from `audio`, from `at` seconds.
-    pub fn load(&mut self, video: &str, audio: &str, at: f64) {
+    /// Plays a DASH pair: the picture from `video`, the sound from `audio`, from `at` seconds. Unless
+    /// `exact`, from the keyframe before it: decoding from there up to `at` takes a second or more.
+    pub fn load(&mut self, video: &str, audio: &str, at: f64, exact: bool) {
         self.error = None;
         self.seen = (at, 0.0);
         self.loaded = false;
+        self.from = Some(at);
         self.command(&["change-list", "audio-files", "clr", ""]);
         self.command(&["change-list", "audio-files", "append", audio]);
-        self.command(&["loadfile", video, "replace", "-1", &format!("start={at:.2}")]);
+        self.command(&["loadfile", video, "replace", "-1", &format!("start={at:.2},hr-seek={}", if exact { "default" } else { "no" })]);
     }
 
     pub fn stop(&mut self) {
@@ -366,7 +379,7 @@ impl Player {
     }
 
     pub fn seek(&self, to: f64) {
-        self.seek_as(to.max(0.0), "absolute");
+        self.seek_as(to.max(0.0), "absolute+exact");
     }
 
     /// Presses in quick succession add up.
@@ -408,6 +421,14 @@ impl Player {
                     }
                 }
                 _ => {}
+            }
+        }
+        if self.loaded && self.error.is_none() && !self.get_flag("seeking") && let Some(pos) = self.get_f64("time-pos") {
+            let dur = self.duration();
+            if let Some(at) = cut(self.from.take(), pos, dur, self.get_flag("eof-reached")) {
+                self.error = Some(format!("The video stopped at {at:.0} s of {dur:.0}"));
+                (self.seen, self.loaded) = ((at, dur), false);
+                self.set_paused(true);
             }
         }
     }
@@ -534,5 +555,19 @@ pub fn process(af: &str, from: &std::path::Path, to: &std::path::Path) -> Result
                 return if ok { Ok(()) } else { Err("it didn't play".into()) };
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_video_cut_off_is_told_from_one_that_ended() {
+        let cut = super::cut;
+        assert_eq!(cut(None, 145.0, 213.0, true), Some(145.0));
+        assert_eq!(cut(None, 212.0, 213.0, true), None);
+        assert_eq!(cut(None, 145.0, 213.0, false), None);
+        // Asked to go on from 150 s: at 3 s it began again, at 143 s that is the keyframe.
+        assert_eq!(cut(Some(150.0), 3.0, 213.0, false), Some(150.0));
+        assert_eq!(cut(Some(150.0), 143.0, 213.0, false), None);
     }
 }

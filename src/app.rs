@@ -89,7 +89,6 @@ enum Msg {
     Panel(String, watch::Got),
     Segments(String, Vec<Segment>),
     Votes(String, (u64, u64)),
-    Chapters(String, Vec<Chapter>),
     Board(String, Option<Board>),
     /// A video's picture, a few pixels' worth (none: it failed).
     Wash(String, Option<egui::ColorImage>),
@@ -142,6 +141,8 @@ struct Now {
     wash: Option<egui::ColorImage>,
     /// The decoder it got is in the log, once.
     logged: bool,
+    /// From its page opening to its first picture.
+    took: Option<Duration>,
     chapters: Vec<Chapter>,
     /// The seek bar's frames: asked for when it is first pointed at.
     board: Option<Option<Board>>,
@@ -149,7 +150,7 @@ struct Now {
 
 impl Now {
     fn new(video: Video) -> Self {
-        Self { video, height: 0, picked: None, segments: Vec::new(), skipped: HashSet::new(), toast: None, ended: false, wash: None, logged: false, chapters: Vec::new(), board: None }
+        Self { video, height: 0, picked: None, segments: Vec::new(), skipped: HashSet::new(), toast: None, ended: false, wash: None, logged: false, took: None, chapters: Vec::new(), board: None }
     }
 }
 
@@ -240,6 +241,7 @@ pub struct App {
     only: usize,
     /// The page drawn last frame.
     shown: Option<Page>,
+    shown_at: Instant,
     player: Option<Result<mpv::Player, String>>,
     now: Option<Now>,
     /// The video to go on with in the mini player, once its streams are here.
@@ -335,6 +337,7 @@ impl App {
             clearing: None,
             only: 0,
             shown: None,
+            shown_at: Instant::now(),
             player: None,
             now: None,
             upcoming: None,
@@ -553,12 +556,13 @@ impl App {
 
     /// Plays `video` from `at`, once its streams are here.
     fn play(&mut self, video: &Video, at: f64) {
-        let at = if at > 0.0 { at } else { self.resume_at(&video.id) };
+        // Where it was left needs no more than the keyframe before it.
+        let (at, exact) = if at > 0.0 { (at, true) } else { (self.resume_at(&video.id), false) };
         let Some((_, Ok(streams))) = self.streams.get(&video.id) else { return };
         let audio = self.audio_url(&video.id, streams).to_owned();
         let Some(Ok(player)) = &mut self.player else { return };
         let Some(v) = streams.pick(self.now.as_ref().filter(|n| n.video.id == video.id).and_then(|n| n.picked).unwrap_or(self.settings.max_height)) else { return };
-        player.load(&v.url, &audio, at);
+        player.load(&v.url, &audio, at, exact);
         player.set_paused(false);
         if self.settings.captions
             && let Some(c) = pick_caption(streams, &self.settings.caption)
@@ -576,13 +580,10 @@ impl App {
                 self.passed(o.video, &video.id);
             }
             self.ambient = None;
-            self.now = Some(Now { height, wash, ..Now::new(video.clone()) });
+            let chapters = self.watches.get(&video.id).and_then(|w| w.as_ref().ok()).map(|w| w.chapters.clone()).unwrap_or_default();
+            self.now = Some(Now { height, wash, chapters, ..Now::new(video.clone()) });
             self.remember(&video);
             let id = video.id.clone();
-            self.spawn({
-                let (yt, id) = (self.yt.clone(), id.clone());
-                async move { Msg::Chapters(id.clone(), yt.chapters(&id).await.inspect_err(|e| log::warn!("{id}: chapters: {e:#}")).unwrap_or_default()) }
-            });
             if self.settings.sponsorblock {
                 let (yt, id) = (self.yt.clone(), id.clone());
                 self.spawn(async move { Msg::Segments(id.clone(), yt.segments(&id).await.unwrap_or_default()) });
@@ -645,8 +646,11 @@ impl App {
                         if let Some(h) = self.history.iter_mut().find(|h| h.id == id && h.title.is_empty()) {
                             *h = filled(h, w);
                         }
-                        if let Some(n) = self.now.as_mut().filter(|n| n.video.id == id && n.video.title.is_empty()) {
-                            n.video = filled(&n.video, w);
+                        if let Some(n) = self.now.as_mut().filter(|n| n.video.id == id) {
+                            n.chapters = w.chapters.clone();
+                            if n.video.title.is_empty() {
+                                n.video = filled(&n.video, w);
+                            }
                         }
                     }
                     self.watches.insert(id, w.map_err(|e| format!("{e:#}")));
@@ -675,7 +679,7 @@ impl App {
                     }
                 }
                 Msg::Panel(id, got) => {
-                    if let Some(e) = got.refused() {
+                    if let Some(e) = got.news() {
                         self.say(e);
                     }
                     if id == self.panel.id {
@@ -685,11 +689,6 @@ impl App {
                 Msg::Segments(id, s) => {
                     if let Some(n) = self.now.as_mut().filter(|n| n.video.id == id) {
                         n.segments = s;
-                    }
-                }
-                Msg::Chapters(id, c) => {
-                    if let Some(n) = self.now.as_mut().filter(|n| n.video.id == id) {
-                        n.chapters = c;
                     }
                 }
                 Msg::Board(id, b) => {
@@ -748,6 +747,7 @@ impl App {
                 self.ctx.forget_all_images();
             }
             self.shown = Some(page.clone());
+            self.shown_at = Instant::now();
             self.clearing = None;
         }
         if matches!(page, Page::Home | Page::Search(_) | Page::Channel { .. } | Page::Playlist { .. } | Page::Feed(..)) && self.list_page.as_ref() != Some(&page) {
@@ -823,7 +823,11 @@ impl App {
             return;
         }
         let pos = player.position();
+        if now.took.is_none() && player.loaded() && !player.loading() {
+            now.took = Some(self.shown_at.elapsed());
+        }
         if !now.logged
+            && now.took.is_some()
             && let Some(decoder) = player.get_string("hwdec-current").filter(|d| pos > 1.0 && !d.is_empty())
         {
             now.logged = true;
@@ -835,9 +839,10 @@ impl App {
                     }
                 });
             }
-            log::info!("{}: {}p, decoder {}", now.video.id, now.height, decoder);
+            log::info!("{}: {}p, decoder {}, first picture after {} ms", now.video.id, now.height, decoder, now.took.unwrap_or_default().as_millis());
         }
         if self.settings.sponsorblock
+            && player.loaded()
             && let Some((i, s)) = now.segments.iter().enumerate().find(|(i, s)| pos >= s.start && pos < s.end - 0.5 && !now.skipped.contains(i))
         {
             player.seek(s.end);

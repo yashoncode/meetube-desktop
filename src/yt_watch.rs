@@ -65,6 +65,22 @@ pub struct Comment {
     /// an account is given these.
     pub acts: [Option<String>; 4],
     pub reply: Option<String>,
+    /// Where YouTube's form to report it is; not given for one's own.
+    pub report: Option<String>,
+}
+
+/// YouTube's form to report a comment.
+pub struct Form {
+    /// What it says over the reasons.
+    pub note: String,
+    pub reasons: Vec<Reason>,
+    state: Value,
+}
+
+pub struct Reason {
+    pub text: String,
+    key: String,
+    command: Value,
 }
 
 #[derive(Default)]
@@ -109,6 +125,16 @@ impl Yt {
     /// Likes or dislikes a comment, or not any more: one of its `acts`.
     pub async fn act_on_comment(&self, action: &str) -> anyhow::Result<()> {
         done(&self.change_with("comment/perform_comment_action", json!({"actions": [action]})).await?)
+    }
+
+    /// The form at a comment's `report`.
+    pub async fn report_form(&self, params: &str) -> anyhow::Result<Form> {
+        form(&self.change_with("get_panel", json!({"panelId": REPORT, "params": params})).await?).ok_or_else(|| anyhow::anyhow!("YouTube has no form for this comment"))
+    }
+
+    /// Sends it with the reason of this number; what YouTube says to that.
+    pub async fn report(&self, form: &Form, reason: usize) -> anyhow::Result<String> {
+        confirmation(&self.change_with("flow", filed(form, &form.reasons[reason])).await?)
     }
 
     /// Adds a comment to `video` with `create`, or replies with a comment's `reply`. As it is on
@@ -213,6 +239,53 @@ fn done(r: &Value) -> anyhow::Result<()> {
     no.map_or(Ok(()), |s| Err(anyhow::anyhow!("it was refused ({s})")))
 }
 
+const REPORT: &str = "PAabuse_report";
+
+fn form(r: &Value) -> Option<Form> {
+    let (mut note, mut reasons, mut state) = (String::new(), Vec::new(), None);
+    walk(r, &mut |k, v| match k {
+        "reportFormReasonSelectPageViewModel" => note = text(&v["bodyText"]),
+        "flowStateEntity" if v["abuseReportFlowState"].is_object() => state = Some(v.clone()),
+        "radioButtonItemViewModel" if v["command"].is_object() => reasons.push(Reason { text: text(&v["text"]), key: str_at(&v["key"]), command: v["command"].clone() }),
+        _ => {}
+    });
+    reasons.retain(|r| !r.text.is_empty());
+    state.filter(|_| !reasons.is_empty()).map(|state| Form { note, reasons, state })
+}
+
+/// What the web page sends when `reason` is picked in `form`.
+fn filed(form: &Form, reason: &Reason) -> Value {
+    let mut state = form.state.clone();
+    let s = &mut state["abuseReportFlowState"];
+    s["reasonKey"] = json!(reason.key);
+    s["navigationEnabled"] = json!(true);
+    s["isReportFormDirty"] = json!(true);
+    s["navigationCommand"] = reason.command.clone();
+    json!({"flowId": "abuse_report_flow", "targetId": "abuse_report_flow", "flowStateEntityKey": state["key"], "flowState": state})
+}
+
+/// Only YouTube's confirmation page means that it took the report.
+fn confirmation(r: &Value) -> anyhow::Result<String> {
+    let (mut yes, mut no) = (None, String::new());
+    walk(r, &mut |k, v| match k {
+        "reportFormConfirmationPageViewModel" => yes = Some([text(&v["confirmationHeader"]), text(&v["confirmationText"])].into_iter().find(|t| !t.is_empty()).unwrap_or_else(|| "Report sent".into())),
+        "notificationActionRenderer" => no = text(&v["responseText"]),
+        _ => {}
+    });
+    yes.ok_or_else(|| anyhow::anyhow!(if no.is_empty() { "YouTube didn't take the report".to_owned() } else { no }))
+}
+
+/// The address of the form to report a comment, in its toolbar.
+fn report(surface: &Value) -> Option<String> {
+    let mut out = None;
+    walk(surface, &mut |k, v| {
+        if k == "showEngagementPanelEndpoint" && v["identifier"]["tag"] == REPORT {
+            out = v["globalConfiguration"]["params"].as_str().filter(|p| !p.is_empty()).map(str::to_owned);
+        }
+    });
+    out
+}
+
 /// The first `field` of an `endpoint` in `v`.
 fn param(v: &Value, endpoint: &str, field: &str) -> Option<String> {
     let mut out = None;
@@ -278,6 +351,7 @@ fn comments(r: &Value, video: &str) -> CommentsPage {
                     likes_liked: str_at(&t["likeCountLiked"]).trim().to_owned(),
                     acts: ["likeCommand", "unlikeCommand", "dislikeCommand", "undislikeCommand"].map(|c| param(&surface[c], "performCommentActionEndpoint", "action")),
                     reply: param(&surface["replyCommand"], "createCommentReplyEndpoint", "createReplyParams"),
+                    report: report(surface),
                 });
             } else if let Some(t) = token(&item["continuationItemRenderer"]) {
                 out.cont = Some(t);
@@ -413,6 +487,21 @@ mod tests {
         assert_eq!(c.acts, ["l", "ul", "d", "ud"].map(|t| Some(t.to_owned())));
         let p = comments(&answer(false), "v");
         assert_eq!((&p.create, &p.items[0].reply, &p.items[0].acts, p.items[0].liked), (&None, &None, &[const { None }; 4], None));
+    }
+
+    #[test]
+    fn a_report_is_read_filled_in_and_confirmed() {
+        let menu = |tag: &str| json!({"menu": [{"showEngagementPanelEndpoint": {"identifier": {"tag": tag}, "globalConfiguration": {"params": "p"}}}]});
+        assert_eq!((report(&menu(REPORT)).as_deref(), report(&menu("other"))), (Some("p"), None));
+        let reason = |k: &str, t: &str| json!({"radioButtonItemViewModel": {"text": {"content": t}, "key": k, "command": {"go": k}}});
+        let f = form(&json!({"page": {"reportFormReasonSelectPageViewModel": {"bodyText": {"content": "Why?"}, "items": [reason("a", "Spam"), reason("b", "Hate")]}},
+            "flowStateEntity": {"key": "k", "abuseReportFlowState": {"kept": 1}}})).unwrap();
+        assert_eq!((f.note.as_str(), f.reasons.iter().map(|r| r.text.as_str()).collect::<Vec<_>>()), ("Why?", vec!["Spam", "Hate"]));
+        assert_eq!(filed(&f, &f.reasons[1]), json!({"flowId": "abuse_report_flow", "targetId": "abuse_report_flow", "flowStateEntityKey": "k",
+            "flowState": {"key": "k", "abuseReportFlowState": {"kept": 1, "reasonKey": "b", "navigationEnabled": true, "isReportFormDirty": true, "navigationCommand": {"go": "b"}}}}));
+        assert!(form(&json!({})).is_none());
+        assert_eq!(confirmation(&json!({"reportFormConfirmationPageViewModel": {"confirmationHeader": {"content": "Thanks"}}})).unwrap(), "Thanks");
+        assert_eq!(confirmation(&json!({"notificationActionRenderer": {"responseText": {"simpleText": "No"}}})).unwrap_err().to_string(), "No");
     }
 
     #[test]

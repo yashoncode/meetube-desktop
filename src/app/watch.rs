@@ -3,7 +3,7 @@
 
 use super::player::hms;
 use super::*;
-use crate::yt_watch::{ChatMessage, ChatPage, Comment, CommentsPage, Go, Line, Rich};
+use crate::yt_watch::{self, ChatMessage, ChatPage, Comment, CommentsPage, Go, Line, Rich};
 
 mod comments;
 
@@ -74,6 +74,10 @@ pub(super) enum Got {
     Rated(comments::Rated),
     /// A comment or a reply was written, or wasn't.
     Written(comments::Written),
+    /// YouTube's form to report the comment of this id.
+    Form(String, anyhow::Result<yt_watch::Form>),
+    /// What YouTube said to a report.
+    Reported(anyhow::Result<String>),
 }
 
 impl Panel {
@@ -137,6 +141,8 @@ impl Panel {
             }
             Got::Rated(r) => self.rated(r),
             Got::Written(w) => self.written(w),
+            Got::Form(id, f) => self.form(&id, f.ok()),
+            Got::Reported(_) => {}
         }
     }
 }
@@ -158,6 +164,8 @@ enum Act {
     Unwrite(String),
     /// Sends what is in it.
     Send(String),
+    /// Opens YouTube's form to report it.
+    Report(String),
 }
 
 /// The tallest the video gets: the top row stays above it and the title in sight below.
@@ -639,6 +647,7 @@ impl App {
                 Act::Write(id, start) => self.write(id, start),
                 Act::Unwrite(id) => drop(self.panel.wide.drafts.remove(&id)),
                 Act::Send(id) => self.send_comment(&id),
+                Act::Report(id) => self.report_comment(id),
             }
         }
     }

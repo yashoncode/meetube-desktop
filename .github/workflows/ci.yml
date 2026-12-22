@@ -1,29 +1,30 @@
-name: CI
+# Only when the owner pushes a version tag: not on a push to a branch, a pull request or a merge.
+name: Release
 
 on:
   push:
-    branches: ['**']
     tags: ['v*']
-  pull_request:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: false
 
 env:
   RUST: 1.98.1
   CARGO_TERM_COLOR: always
 
 jobs:
-  # No format check: the code keeps its own long lines.
+  # No format check: the code keeps its own long lines. No macOS: there is no download for it yet, and
+  # GitHub often has no such machine free, which failed the whole run.
   test:
+    if: github.actor == github.repository_owner
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04, macos-15]
+        os: [windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -35,9 +36,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
-  # On a tag, and there only: the zip and the installer, attached to a draft release.
+  # The zip and the installer, attached to a draft release.
   package:
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: test
     runs-on: windows-2025
     timeout-minutes: 60

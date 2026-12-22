@@ -25,10 +25,6 @@ pub struct Board {
 }
 
 impl Yt {
-    pub async fn chapters(&self, id: &str) -> anyhow::Result<Vec<Chapter>> {
-        Ok(chapters(&self.web("next", json!({"videoId": id})).await?))
-    }
-
     /// None for a video YouTube has made none for (very short or live).
     pub async fn board(&self, id: &str) -> anyhow::Result<Option<Board>> {
         // WEB gets no answer without a PO token; visionOS does, as for the streams.
@@ -74,7 +70,7 @@ impl Board {
 }
 
 /// The player bar's own, else the chapters panel's, else the times in the description.
-fn chapters(r: &Value) -> Vec<Chapter> {
+pub(crate) fn chapters(r: &Value) -> Vec<Chapter> {
     let (mut bar, mut panel, mut about) = (Vec::new(), Vec::new(), String::new());
     walk(r, &mut |k, v| match k {
         "markersMap" => {

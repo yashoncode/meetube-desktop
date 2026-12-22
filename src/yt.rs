@@ -17,6 +17,22 @@ use crate::session::{ORIGIN, Session};
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const WEB_VERSION: &str = "2.20261101.00.00";
 pub const VISION_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+/// One of YouTube's own apps, as `player` is asked in its name.
+struct Client {
+    name: &'static str,
+    number: &'static str,
+    version: &'static str,
+    device: &'static str,
+    os: &'static str,
+    os_version: &'static str,
+    agent: &'static str,
+}
+
+/// Every format up to 4K, with plain addresses.
+const VISION: Client = Client { name: "VISIONOS", number: "101", version: "1.02", device: "RealityDevice17,1", os: "visionOS", os_version: "26.5.23O471", agent: VISION_UA };
+/// H.264 up to 1080p, but also what is made for kids, live or not, which visionOS is refused.
+const PRODUCER: Client = Client { name: "IOS_PRODUCER", number: "92", version: "0.147.945", device: "iPhone16,2", os: "iPhone", os_version: "18.3.2.22D82", agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" };
+
 /// How the error starts when YouTube itself says no.
 pub const REFUSED: &str = "YouTube says: ";
 /// Search filter: sorted by views, uploaded this week. Home's topic chips.
@@ -92,6 +108,8 @@ pub struct Watch {
     pub views: String,
     pub date: String,
     pub extra: crate::yt_watch::Extra,
+    /// For the seek bar.
+    pub chapters: Vec<crate::yt_player::Chapter>,
     pub related: Vec<Video>,
     /// Where the comments start.
     pub comments: Option<String>,
@@ -196,6 +214,8 @@ impl Streams {
 pub struct Yt {
     pub http: reqwest::Client,
     visitor: Arc<tokio::sync::OnceCell<String>>,
+    /// The one streams are asked for with: see `viewer`.
+    viewer: Arc<tokio::sync::OnceCell<String>>,
     pub session: Session,
     /// YouTube has answered this session as an account: when it stops, the session is over.
     proven: Arc<AtomicBool>,
@@ -223,25 +243,54 @@ async fn send(req: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response
 impl Yt {
     pub fn new() -> Self {
         let http = reqwest::Client::builder().gzip(true).connect_timeout(Duration::from_secs(8)).pool_idle_timeout(Duration::from_secs(90)).build().expect("an HTTP client");
-        Self { http, visitor: Default::default(), session: Session::load(), proven: Default::default() }
+        Self { http, visitor: Default::default(), viewer: Default::default(), session: Session::load(), proven: Default::default() }
     }
 
     /// Visitor data and a warm connection, before the first click needs them.
     pub async fn warm(&self) {
-        if let Err(e) = self.visitor().await {
+        if let Err(e) = self.viewer().await {
             log::warn!("visitor data: {e:#}");
         }
+    }
+
+    /// Some visitors YouTube gives only the first minute of any video, for good: one it gives the rest too.
+    async fn viewer(&self) -> anyhow::Result<&str> {
+        let v = self
+            .viewer
+            .get_or_try_init(|| async {
+                let mut v = self.visitor().await?.to_owned();
+                for _ in 0..4 {
+                    // An answer that never came says nothing against it.
+                    if !self.walled(&v).await.unwrap_or(false) {
+                        break;
+                    }
+                    log::warn!("YouTube gives this visitor only the first minute: asking for another");
+                    v = self.new_visitor().await?;
+                }
+                anyhow::Ok(v)
+            })
+            .await?;
+        Ok(v)
+    }
+
+    /// Whether the middle of a ten minute video is refused to `visitor`.
+    async fn walled(&self, visitor: &str) -> anyhow::Result<bool> {
+        let s = streams(&self.player("aqz-KE-bpKQ", &VISION, visitor).await?)?;
+        let r = self.http.get(&s.audio[0].url).header("User-Agent", VISION_UA).header("Range", "bytes=5000000-5000099").timeout(Duration::from_secs(5)).send().await?;
+        Ok(r.status() == reqwest::StatusCode::FORBIDDEN)
     }
 
     pub(crate) async fn visitor(&self) -> anyhow::Result<&str> {
         let v = self
             .visitor
-            .get_or_try_init(|| async {
-                let r: Value = self.post("visitor_id", json!({"context": web_context("")})).await?;
-                r["responseContext"]["visitorData"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("no visitor data"))
-            })
+            .get_or_try_init(|| self.new_visitor())
             .await?;
         Ok(v)
+    }
+
+    async fn new_visitor(&self) -> anyhow::Result<String> {
+        let r: Value = self.post("visitor_id", json!({"context": web_context("")})).await?;
+        r["responseContext"]["visitorData"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("no visitor data"))
     }
 
     pub(crate) async fn post(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
@@ -419,6 +468,7 @@ impl Yt {
             views: text(&primary["viewCount"]["videoViewCountRenderer"]["viewCount"]),
             date: text(&primary["relativeDateText"]),
             extra: crate::yt_watch::extra(&r, &secondary["attributedDescription"], id),
+            chapters: crate::yt_player::chapters(&r),
             related: videos(&r),
             comments,
         })
@@ -446,16 +496,35 @@ impl Yt {
     }
 
     pub async fn streams(&self, id: &str) -> anyhow::Result<Streams> {
-        let visitor = self.visitor().await?;
+        let visitor = self.viewer().await?;
+        let mut r = self.player(id, &VISION, visitor).await?;
+        // Made for kids, or a live video it has no playlist for (many a church's): the other client plays those.
+        if r["playabilityStatus"]["status"] == "UNPLAYABLE" || live(&r) && hls_url(&r).is_none() {
+            match self.player(id, &PRODUCER, visitor).await {
+                Ok(p) if p["playabilityStatus"]["status"] == "OK" => r = p,
+                Ok(_) => {}
+                Err(e) => log::warn!("{id}: the other client: {e:#}"),
+            }
+        }
+        let status = &r["playabilityStatus"];
+        anyhow::ensure!(status["status"] == "OK", "{REFUSED}{}", status["reason"].as_str().unwrap_or("This video can't be played here"));
+        // A live video's direct links, if it has any, hold a few seconds each; its HLS goes on.
+        match hls_url(&r) {
+            Some(url) if live(&r) => self.hls(url, captions(&r)).await,
+            _ => streams(&r),
+        }
+    }
+
+    async fn player(&self, id: &str, c: &Client, visitor: &str) -> anyhow::Result<Value> {
         let body = json!({
             "context": {"client": {
-                "clientName": "VISIONOS",
-                "clientVersion": "1.02",
+                "clientName": c.name,
+                "clientVersion": c.version,
                 "deviceMake": "Apple",
-                "deviceModel": "RealityDevice17,1",
-                "userAgent": VISION_UA,
-                "osName": "visionOS",
-                "osVersion": "26.5.23O471",
+                "deviceModel": c.device,
+                "userAgent": c.agent,
+                "osName": c.os,
+                "osVersion": c.os_version,
                 "hl": "en",
                 "gl": "US",
                 "visitorData": visitor,
@@ -464,12 +533,12 @@ impl Yt {
             "contentCheckOk": true,
             "racyCheckOk": true,
         });
-        let r: Value = self
+        Ok(self
             .http
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-            .header("User-Agent", VISION_UA)
-            .header("X-YouTube-Client-Name", "101")
-            .header("X-YouTube-Client-Version", "1.02")
+            .header("User-Agent", c.agent)
+            .header("X-YouTube-Client-Name", c.number)
+            .header("X-YouTube-Client-Version", c.version)
             .header("X-Goog-Visitor-Id", visitor)
             .header("Origin", "https://www.youtube.com")
             .timeout(Duration::from_secs(10))
@@ -478,15 +547,7 @@ impl Yt {
             .await?
             .error_for_status()?
             .json()
-            .await?;
-        let status = &r["playabilityStatus"];
-        anyhow::ensure!(status["status"] == "OK", "{REFUSED}{}", status["reason"].as_str().unwrap_or("This video can't be played here"));
-        let s = streams(&r)?;
-        // A live video's direct links hold a few seconds each; its HLS goes on.
-        match &s.hls {
-            Some(url) if r["videoDetails"]["isLive"] == true => self.hls(url, s.captions).await,
-            _ => Ok(s),
-        }
+            .await?)
     }
 
     /// The renditions of an HLS master playlist, as streams to play in place of the direct ones.
@@ -583,6 +644,23 @@ fn quality(w: u32, h: u32) -> u32 {
     w.min(h).max((w.max(h) * 9 + 8) / 16)
 }
 
+fn live(r: &Value) -> bool {
+    r["videoDetails"]["isLive"] == true
+}
+
+fn hls_url(r: &Value) -> Option<&str> {
+    r["streamingData"]["hlsManifestUrl"].as_str()
+}
+
+fn captions(r: &Value) -> Vec<Caption> {
+    r["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some(Caption { name: text(&c["name"]), lang: str_at(&c["languageCode"]), url: format!("{}&fmt=vtt", c["baseUrl"].as_str()?) }))
+        .collect()
+}
+
 fn streams(r: &Value) -> anyhow::Result<Streams> {
     let formats = r["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut videos: Vec<VideoStream> = formats
@@ -596,20 +674,14 @@ fn streams(r: &Value) -> anyhow::Result<Streams> {
     videos.sort_by_key(|v| std::cmp::Reverse((v.height, v.fps)));    anyhow::ensure!(!videos.is_empty(), "no video streams");
     let audio = audio_tracks(formats);
     anyhow::ensure!(!audio.is_empty(), "no audio stream");
-    let captions = r["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| Some(Caption { name: text(&c["name"]), lang: str_at(&c["languageCode"]), url: format!("{}&fmt=vtt", c["baseUrl"].as_str()?) }))
-        .collect();
     let upright = formats.iter().find_map(|f| Some(f["height"].as_u64()? > f["width"].as_u64()?)).unwrap_or(false);
     let secs = r["videoDetails"]["lengthSeconds"].as_str().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     Ok(Streams {
         videos,
         audio,
-        captions,
+        captions: captions(r),
         short: upright && (1..=180).contains(&secs),
-        hls: r["streamingData"]["hlsManifestUrl"].as_str().map(str::to_owned),
+        hls: hls_url(r).map(str::to_owned),
     })
 }
 
@@ -829,6 +901,22 @@ mod tests {
         assert!(yt.session.signed_in());
         assert!(yt.account().await.is_err());
         assert!(!yt.session.signed_in() && !Yt::new().session.signed_in());
+    }
+
+    /// Asks YouTube: live now and made for kids, which visionOS is refused, and one it isn't.
+    #[ignore]
+    #[tokio::test]
+    async fn live_videos_have_streams() {
+        let yt = Yt::new();
+        let mut kids = 0;
+        for q in ["kids songs live cartoon", "church live service"] {
+            for v in yt.search(q, Some("EgJAAQ=="), None).await.unwrap().items.iter().filter(|v| v.kind == Kind::Video).take(4) {
+                let s = yt.streams(&v.id).await.unwrap_or_else(|e| panic!("{} {}: {e:#}", v.id, v.title));
+                assert!(s.pick(1080).is_some() && !s.audio[0].url.is_empty());
+                kids += u32::from(yt.player(&v.id, &VISION, yt.viewer().await.unwrap()).await.unwrap()["playabilityStatus"]["status"] == "UNPLAYABLE");
+            }
+        }
+        assert!(kids > 0, "none of these was made for kids");
     }
 
     #[test]

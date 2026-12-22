@@ -61,7 +61,7 @@ Window, search, Home, watch page, player, keys, history, `meetube <link>`.
 - System media controls (souvlaki), taskbar buttons, tray, global media keys.
 - Downloads up to 4K (video and audio fetched and muxed to MP4).
 - Discord Rich Presence.
-- Done: Windows installer and portable zip (`packaging/`), CI with a draft release on a tag, one
+- Done: Windows installer and portable zip (`packaging/`), a draft release built by GitHub on a tag, one
   window, a log file.
 - Next: self update, code signing, macOS dmg (its player can't draw yet: `gl_proc` in `mpv.rs` is
   EGL only), Linux tar.gz and deb.

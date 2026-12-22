@@ -27,6 +27,14 @@ pub(super) struct Wide {
     pages: u8,
     /// How many were written here.
     written: usize,
+    report: Option<Report>,
+}
+
+/// The form open to report a comment, once it is here, and the reason picked.
+struct Report {
+    id: String,
+    form: Option<yt_watch::Form>,
+    picked: Option<usize>,
 }
 
 pub(in crate::app) struct Rated {
@@ -46,8 +54,14 @@ pub(in crate::app) struct Written {
 }
 
 impl Got {
-    /// What to say when YouTube didn't take it.
-    pub(in crate::app) fn refused(&self) -> Option<String> {
+    /// What to say when YouTube didn't take it, or took a report.
+    pub(in crate::app) fn news(&self) -> Option<String> {
+        if let Got::Reported(Ok(said)) = self {
+            return Some(said.clone());
+        }
+        if let Got::Form(_, Err(e)) | Got::Reported(Err(e)) = self {
+            return Some(format!("The comment couldn't be reported: {e:#}"));
+        }
         let (Got::Rated(Rated { done: Err(e), .. }) | Got::Written(Written { done: Err(e), .. })) = self else { return None };
         Some(format!("That didn't reach YouTube: {e:#}"))
     }
@@ -63,6 +77,15 @@ impl Panel {
             && let Some(c) = self.comment_mut(&r.id).filter(|c| c.liked == r.now)
         {
             c.liked = r.was;
+        }
+    }
+
+    /// No form: YouTube gave none.
+    pub(super) fn form(&mut self, id: &str, form: Option<yt_watch::Form>) {
+        let Some(r) = self.wide.report.as_mut().filter(|r| r.id == id) else { return };
+        match form {
+            Some(f) => r.form = Some(f),
+            None => self.wide.report = None,
         }
     }
 
@@ -128,6 +151,54 @@ impl App {
         });
     }
 
+    pub(super) fn report_comment(&mut self, id: String) {
+        if !self.signed_in() {
+            return self.sign_in();
+        }
+        let Some(params) = self.panel.comment_mut(&id).and_then(|c| c.report.clone()) else { return };
+        self.panel.wide.report = Some(Report { id: id.clone(), form: None, picked: None });
+        let (yt, video) = (self.yt.clone(), self.panel.id.clone());
+        self.spawn(async move { Msg::Panel(video, Got::Form(id, yt.report_form(&params).await)) });
+    }
+
+    /// YouTube's reasons to report a comment, over the page.
+    fn report_form(&mut self, ui: &mut Ui) {
+        let Some(r) = &mut self.panel.wide.report else { return };
+        let g = Glass::of(ui);
+        let (mut send, mut close) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("report")).frame(egui::Frame::popup(ui.style()).inner_margin(24)).show(ui.ctx(), |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new("Report comment").font(glass::bold(18.0)));
+            ui.add_space(8.0);
+            let Some(f) = &r.form else {
+                ui.vertical_centered(|ui| crate::loader::show(ui, 40.0));
+                return;
+            };
+            if !f.note.is_empty() {
+                ui.weak(&f.note);
+                ui.add_space(4.0);
+            }
+            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 260.0).max(120.0)).show(ui, |ui| {
+                for (i, reason) in f.reasons.iter().enumerate() {
+                    ui.radio_value(&mut r.picked, Some(i), &reason.text);
+                }
+            });
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                send = ui.add_enabled_ui(r.picked.is_some(), |ui| g.main(ui, "Report")).inner.clicked();
+                close = g.tonal(ui, None, "Cancel").clicked();
+            });
+        });
+        if !(send || close || modal.should_close()) {
+            return;
+        }
+        if let Some(Report { form: Some(form), picked: Some(picked), .. }) = self.panel.wide.report.take().filter(|_| send) {
+            let (yt, video) = (self.yt.clone(), self.panel.id.clone());
+            self.spawn(async move { Msg::Panel(video, Got::Reported(yt.report(&form, picked).await)) });
+        }
+    }
+
     /// Opens the box to answer the comment `of`, beginning with `start`.
     pub(super) fn write(&mut self, of: String, start: String) {
         if !self.signed_in() {
@@ -183,6 +254,7 @@ impl App {
             return;
         }
         let g = Glass::of(ui);
+        self.report_form(ui);
         // Asked for a little before they are in sight.
         if ui.cursor().top() < ui.clip_rect().bottom() + 400.0 {
             self.first_comments(video);
@@ -448,11 +520,18 @@ impl Rows<'_> {
             paint_icon(ui, icon::MORE, rect.center(), 20.0, g.text);
         }
         egui::Popup::menu(&more).show(|ui| {
+            if !c.channel_id.is_empty() && ui.button("Open channel").clicked() {
+                self.acts.push(Act::Go(Go::Channel { id: c.channel_id.clone(), name: c.author.trim_start_matches('@').to_owned() }));
+            }
             if ui.button("Copy text").clicked() {
                 ui.ctx().copy_text(c.text.text.clone());
             }
             if ui.button("Copy link").clicked() {
                 ui.ctx().copy_text(format!("https://www.youtube.com/watch?v={}&lc={}", self.video, c.id));
+            }
+            // Signed in, it is only there where YouTube takes a report: not on one's own.
+            if account::CAN_SIGN_IN && (!self.signed_in || c.report.is_some()) && ui.button("Report").clicked() {
+                self.acts.push(Act::Report(c.id.clone()));
             }
         });
     }
