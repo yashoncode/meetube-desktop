@@ -32,6 +32,10 @@ pub(super) struct Look {
     blur: u8,
     /// None follows the accent.
     seek: Option<[u8; 3]>,
+    /// The place in `seekhead::THUMBS`, and the file of "Your picture".
+    thumb: usize,
+    thumb_file: String,
+    seek_glow: bool,
     /// The mini player's size in percent.
     mini: u8,
     /// Places in `ICONS`, `GROUNDS` and `loader::NAMES`.
@@ -42,7 +46,7 @@ pub(super) struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { black: false, radius: 12, still: false, cards: 1, font: 0, font_file: String::new(), frost: 0, blur: 13, seek: None, mini: 100, icon: 0, ground: 0, loader: 0 }
+        Self { black: false, radius: 12, still: false, cards: 1, font: 0, font_file: String::new(), frost: 0, blur: 13, seek: None, thumb: 0, thumb_file: String::new(), seek_glow: true, mini: 100, icon: 0, ground: 0, loader: 0 }
     }
 }
 
@@ -52,7 +56,7 @@ impl Look {
     }
 
     fn tune(&self) -> glass::Tune {
-        glass::Tune { radius: self.radius.min(24) as f32, black: self.black, still: self.still, frost: self.frost, blur: self.blur.clamp(4, 20) as f32, card: CARDS[self.cards.min(2)], seek: self.seek, loader: self.loader }
+        glass::Tune { radius: self.radius.min(24) as f32, black: self.black, still: self.still, frost: self.frost, blur: self.blur.clamp(4, 20) as f32, card: CARDS[self.cards.min(2)], seek: self.seek, loader: self.loader, thumb: self.thumb, seek_glow: self.seek_glow }
     }
 
     fn icon(&self) -> (&'static str, &'static [u8]) {
@@ -90,7 +94,7 @@ const ICONS: [(&str, &[Picture]); 13] = [
 ];
 const GROUNDS: [&str; 5] = ["None", "Black", "White", "Red", "Glass"];
 
-/// The font file picked in the system's dialog, which has a thread of its own.
+/// The font or picture file picked in the system's dialog, which has a thread of its own.
 static PICKED: Mutex<Option<String>> = Mutex::new(None);
 
 impl App {
@@ -107,6 +111,16 @@ impl App {
             log::warn!("{}: {e}", look.font_file);
             self.settings.look.font = 0;
             self.say(format!("{e}. The app's own font is back."));
+        }
+    }
+
+    /// The seek bar's picture, if one is picked; without it the thumb is the circle.
+    pub(super) fn apply_thumb(&self) {
+        let look = &self.settings.look;
+        if look.thumb == seekhead::PICTURE
+            && let Err(e) = seekhead::load(&self.ctx, &look.thumb_file)
+        {
+            log::warn!("{}: {e}", look.thumb_file);
         }
     }
 
@@ -142,12 +156,30 @@ impl App {
         }
     }
 
+    /// Windows 11's title bar goes on from the page under it: the glow's colour, or the theme's.
+    /// (Windows 10 keeps its own.)
+    #[cfg(windows)]
+    pub(super) fn colour_title_bar(&self, ctx: &egui::Context, frame: &eframe::Frame, g: &Glass) {
+        use winit::platform::windows::{Color, WindowExtWindows};
+        let id = egui::Id::unique("title-bar");
+        let look = (self.backdrop.top(), g.text);
+        if ctx.data(|d| d.get_temp(id)) == Some(look) {
+            return;
+        }
+        let Some(window) = frame.winit_window() else { return };
+        ctx.data_mut(|d| d.insert_temp(id, look));
+        let c = |c: Color32| Color::from_rgb(c.r(), c.g(), c.b());
+        window.set_title_background_color(Some(c(look.0)));
+        window.set_border_color(Some(c(look.0)));
+        window.set_title_text_color(c(look.1));
+    }
+
     /// Customization's part of Settings.
     pub(super) fn look_settings(&mut self, ui: &mut Ui) {
         let g = Glass::of(ui);
         let was = self.settings.look.clone();
         let look = &mut self.settings.look;
-        let mut browse = false;
+        let (mut browse, mut browse_picture) = (false, false);
 
         section(ui, &g, "Look", |ui| {
             setting(ui, &g, "Pure black", "The dark theme on black, for OLED screens", 48.0, |ui| {
@@ -225,20 +257,48 @@ impl App {
             {
                 look.seek = Some(rgb);
             }
+            let file = std::path::Path::new(&look.thumb_file).file_name().map(|n| n.to_string_lossy().into_owned());
+            setting(ui, &g, "Seek bar thumb", "Yours is a PNG, JPEG or WebP picture, which can be dropped here too", 0.0, |_| {});
+            let picked = look.thumb.min(seekhead::THUMBS.len() - 1);
+            let picked = ui.push_id("thumb", |ui| {
+                tiles(ui, &g, &seekhead::THUMBS, picked, 150.0, 84.0, |ui, thumb, r| {
+                    let bar = Rect::from_center_size(r.center(), vec2(r.width() - 36.0, 4.0));
+                    let head = pos2(bar.left() + bar.width() * 0.62, bar.center().y);
+                    ui.painter().rect_filled(bar, 2.0, g.hov);
+                    ui.painter().rect_filled(bar.with_max_x(head.x), 2.0, glass::seek());
+                    seekhead::glow(ui.painter(), head, bar.left(), 1.0);
+                    seekhead::thumb(ui, thumb, head, 7.0);
+                })
+            });
+            match picked.inner {
+                Some(seekhead::PICTURE) if file.is_none() => browse_picture = true,
+                Some(i) => look.thumb = i,
+                None => {}
+            }
+            if look.thumb == seekhead::PICTURE && cfg!(windows) {
+                setting(ui, &g, "Picture", &file.unwrap_or_default(), 130.0, |ui| browse_picture |= g.tonal(ui, None, "Choose…").clicked());
+            }
+            setting(ui, &g, "Seek bar glow", "A soft light where the played part ends", 48.0, |ui| {
+                g.switch(ui, &mut look.seek_glow, "Seek bar glow");
+            });
         });
 
         section(ui, &g, "Start over", |ui| {
             setting(ui, &g, "Reset look to default", "Theme, colours, sizes, font, player, spinner and icon", 130.0, |ui| self.reset_look(ui, &g));
         });
 
-        if browse {
-            browse_font(ui.ctx().clone());
+        if browse || browse_picture {
+            browse_file(ui.ctx().clone(), browse_picture);
         }
-        let dropped = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path()).find(|p| p.extension().is_some_and(|e| ["ttf", "otf"].iter().any(|x| e.eq_ignore_ascii_case(x)))).map(|p| p.to_string_lossy().into_owned()));
+        let dropped = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path()).find(|p| p.extension().is_some_and(|e| ["ttf", "otf", "png", "jpg", "jpeg", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x)))).map(|p| p.to_string_lossy().into_owned()));
         if let Some(file) = dropped.or_else(|| PICKED.lock().unwrap().take()) {
             // One that isn't a font changes nothing.
-            match glass::font_file(file.as_ref()) {
-                Ok(_) => (self.settings.look.font, self.settings.look.font_file) = (2, file),
+            let font = std::path::Path::new(&file).extension().is_some_and(|e| ["ttf", "otf"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+            let ok = if font { glass::font_file(file.as_ref()).map(drop) } else { seekhead::load(ui.ctx(), &file) };
+            let look = &mut self.settings.look;
+            match ok {
+                Ok(()) if font => (look.font, look.font_file) = (2, file),
+                Ok(()) => (look.thumb, look.thumb_file) = (seekhead::PICTURE, file),
                 Err(e) => self.say(e),
             }
         }
@@ -274,13 +334,14 @@ impl App {
     }
 }
 
-/// The system's dialog for a font file; the answer is in `PICKED`.
-fn browse_font(ctx: egui::Context) {
+/// The system's dialog for a font, or a picture; the answer is in `PICKED`.
+fn browse_file(ctx: egui::Context, picture: bool) {
     #[cfg(windows)]
     std::thread::spawn(move || {
         use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OPENFILENAMEW};
         let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-        let (filter, title, mut file) = (wide("Fonts (TTF, OTF)\0*.ttf;*.otf\0\0"), wide("Choose a font\0"), vec![0u16; 1024]);
+        let (filter, title) = if picture { ("Pictures (PNG, JPEG, WebP)\0*.png;*.jpg;*.jpeg;*.webp\0\0", "Choose a picture\0") } else { ("Fonts (TTF, OTF)\0*.ttf;*.otf\0\0", "Choose a font\0") };
+        let (filter, title, mut file) = (wide(filter), wide(title), vec![0u16; 1024]);
         let mut ask = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
             lpstrFilter: filter.as_ptr(),
@@ -298,7 +359,7 @@ fn browse_font(ctx: egui::Context) {
         }
     });
     #[cfg(not(windows))]
-    drop(ctx);
+    drop((ctx, picture));
 }
 
 /// `Glass::track` that sets `at`.
@@ -457,10 +518,13 @@ mod tests {
 
     #[test]
     fn settings_out_of_range_still_draw() {
-        let l: Look = serde_json::from_str(r#"{"radius":255,"cards":9,"frost":9,"blur":0,"mini":0,"icon":99,"ground":99,"loader":99,"new":1}"#).unwrap();
+        let l: Look = serde_json::from_str(r#"{"radius":255,"cards":9,"frost":9,"blur":0,"mini":0,"icon":99,"ground":99,"loader":99,"thumb":99,"new":1}"#).unwrap();
         let t = l.tune();
         assert_eq!((t.radius, t.card, t.blur, l.mini_scale()), (24.0, 400.0, 4.0, 0.8));
         assert_eq!(l.icon().0, "bytes://app-icon-gta_vi.png");
+        // Settings from before these were there.
+        assert!(l.seek_glow && l.thumb_file.is_empty());
+        assert_eq!(serde_json::from_str::<Settings>(r#"{"autoplay":true}"#).unwrap().next_delay, 10);
     }
 
     #[test]

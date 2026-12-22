@@ -17,6 +17,8 @@ use crate::session::{ORIGIN, Session};
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const WEB_VERSION: &str = "2.20261101.00.00";
 pub const VISION_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+/// How the error starts when YouTube itself says no.
+pub const REFUSED: &str = "YouTube says: ";
 /// Search filter: sorted by views, uploaded this week. Home's topic chips.
 pub const POPULAR_THIS_WEEK: &str = "CAMSAggD";
 
@@ -182,11 +184,13 @@ pub struct Yt {
 }
 
 /// Sends `req`, once more if it's turned away: YouTube now and then answers 403 to what it accepts a moment later.
+/// Not a comment that met a server error: it could be there twice.
 async fn send(req: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
     let again = req.try_clone();
+    let writes = req.try_clone().and_then(|r| r.build().ok()).is_some_and(|r| r.url().path().contains("/comment/create_"));
     let r = req.send().await;
     let refused = match &r {
-        Ok(r) => r.status() == reqwest::StatusCode::FORBIDDEN || r.status().is_server_error(),
+        Ok(r) => r.status() == reqwest::StatusCode::FORBIDDEN || !writes && r.status().is_server_error(),
         Err(e) => e.is_connect(),
     };
     match again {
@@ -344,7 +348,7 @@ impl Yt {
         self.change_with(endpoint, body).await.map(drop)
     }
 
-    async fn change_with(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
+    pub(crate) async fn change_with(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
         let r = self.web(endpoint, body).await?;
         anyhow::ensure!(self.session.signed_in(), "Sign in to YouTube again");
         Ok(r)
@@ -458,7 +462,7 @@ impl Yt {
             .json()
             .await?;
         let status = &r["playabilityStatus"];
-        anyhow::ensure!(status["status"] == "OK", "{}: {}", status["status"].as_str().unwrap_or("UNPLAYABLE"), status["reason"].as_str().unwrap_or("no reason given"));
+        anyhow::ensure!(status["status"] == "OK", "{REFUSED}{}", status["reason"].as_str().unwrap_or("This video can't be played here"));
         let s = streams(&r)?;
         // A live video's direct links hold a few seconds each; its HLS goes on.
         match &s.hls {

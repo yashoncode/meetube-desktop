@@ -22,13 +22,12 @@ impl App {
 
     /// Opens Google's page in its own window, once.
     pub(super) fn sign_in(&mut self) {
-        if std::mem::replace(&mut self.signing_in, true) {
-            return;
-        }
         #[cfg(windows)]
-        self.spawn(async {
-            Msg::SignedIn(tokio::task::spawn_blocking(crate::signin::ask).await.map_err(Into::into).flatten())
-        });
+        if !std::mem::replace(&mut self.signing_in, true) {
+            self.spawn(async {
+                Msg::SignedIn(tokio::task::spawn_blocking(crate::signin::ask).await.map_err(Into::into).flatten())
+            });
+        }
     }
 
     pub(super) fn signed_in_with(&mut self, cookies: anyhow::Result<Option<String>>) {
@@ -55,8 +54,11 @@ impl App {
         self.watches.clear();
         self.fetching.retain(|f| !f.starts_with('w'));
         self.later.clear();
+        // Its comments say what the account may do with them.
+        self.panel = Default::default();
         self.chip = if self.signed_in() || !self.history.is_empty() { FOR_YOU } else { TOPICS[0] }.to_owned();
         self.list_page = None;
+        self.forget_shorts();
         self.pages.retain(|p| !matches!(p, Page::Feed(..)));
     }
 

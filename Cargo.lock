@@ -1946,6 +1946,7 @@ dependencies = [
  "sha1_smol",
  "skrifa",
  "tokio",
+ "windows",
  "windows-sys 0.61.2",
  "winit",
  "winresource",

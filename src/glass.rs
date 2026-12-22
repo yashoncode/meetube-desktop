@@ -40,9 +40,12 @@ pub struct Tune {
     pub seek: Option<[u8; 3]>,
     /// The place in `loader::NAMES`.
     pub loader: usize,
+    /// The seek bar's: the place in `seekhead::THUMBS`, and whether it glows.
+    pub thumb: usize,
+    pub seek_glow: bool,
 }
 
-static TUNE: RwLock<Tune> = RwLock::new(Tune { radius: RADIUS, black: false, still: false, frost: 0, blur: 13.0, card: 300.0, seek: None, loader: 0 });
+static TUNE: RwLock<Tune> = RwLock::new(Tune { radius: RADIUS, black: false, still: false, frost: 0, blur: 13.0, card: 300.0, seek: None, loader: 0, thumb: 0, seek_glow: true });
 
 pub fn tune() -> Tune {
     *TUNE.read().unwrap()
@@ -105,7 +108,7 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// WCAG contrast of two opaque colours.
-fn contrast(a: Color32, b: Color32) -> f32 {
+pub fn contrast(a: Color32, b: Color32) -> f32 {
     let lum = |c: Color32| {
         let f = |v: u8| {
             let v = v as f32 / 255.0;
@@ -125,7 +128,8 @@ macro_rules! icons {
     ($($name:ident $file:literal)*) => {
         pub mod icon {
             use super::Icon;
-            $(pub const $name: Icon = Icon(concat!("bytes://", $file, ".svg"), include_bytes!(concat!("../assets/icons/", $file, ".svg")));)*
+            $(#[cfg_attr(not(windows), allow(dead_code))]
+            pub const $name: Icon = Icon(concat!("bytes://", $file, ".svg"), include_bytes!(concat!("../assets/icons/", $file, ".svg")));)*
         }
     };
 }
@@ -137,6 +141,7 @@ icons! {
     CC_OFF "cc_off"
     CINEMA "cinema"
     CLOSE "close"
+    COMMENT "comment"
     DISLIKE "dislike"
     DISLIKE_FILL "dislike_fill"
     DOWN "down"
@@ -151,6 +156,7 @@ icons! {
     HOME_FILL "home_fill"
     LIKE "like"
     LIKE_FILL "like_fill"
+    MIC "mic"
     MINI "mini"
     MORE "more"
     MUTE "mute"
@@ -164,7 +170,10 @@ icons! {
     SEARCH "search"
     SETTINGS "settings"
     SHARE "share"
+    SHORTS "shorts"
+    SHORTS_FILL "shorts_fill"
     SHUFFLE "shuffle"
+    SORT "sort"
     UP "up"
     SUBS "subs"
     SUBS_FILL "subs_fill"
@@ -322,6 +331,22 @@ impl Backdrop {
             }
         }
         p.add(m);
+    }
+
+    /// Its colour along the window's top edge, as one.
+    #[cfg(windows)]
+    pub fn top(&self) -> Color32 {
+        let Some(rect) = self.rect else { return self.base };
+        const N: usize = 16;
+        let mut sum = [0; 3];
+        for i in 0..=N {
+            let c = self.at(pos2(egui::lerp(rect.x_range(), i as f32 / N as f32), rect.top()));
+            for (s, v) in sum.iter_mut().zip([c.r(), c.g(), c.b()]) {
+                *s += v as usize;
+            }
+        }
+        let [r, g, b] = sum.map(|s| (s / (N + 1)) as u8);
+        Color32::from_rgb(r, g, b)
     }
 
     /// Its colour at a point of the window.

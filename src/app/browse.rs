@@ -30,7 +30,7 @@ pub(super) enum Got {
 /// What is under the search field while it is typed in.
 #[derive(Default)]
 pub(super) struct Suggest {
-    open: bool,
+    pub(super) open: bool,
     /// What `items` are for.
     of: String,
     items: Vec<String>,
@@ -186,7 +186,7 @@ impl App {
         self.suggest.open = true;
     }
 
-    fn search_for(&mut self, q: &str) {
+    pub(super) fn search_for(&mut self, q: &str) {
         let page = target(q);
         self.suggest.open = false;
         self.ctx.memory_mut(|m| m.surrender_focus(Id::unique("search")));
@@ -198,6 +198,7 @@ impl App {
             self.recent.retain(|r| r != q);
             self.recent.insert(0, q.clone());
             self.recent.truncate(RECENT_MAX);
+            self.search_glow.opened(&self.ctx);
         }
         self.open(page);
     }
@@ -228,18 +229,24 @@ impl App {
         }
         g.glass(ui.painter(), field, 22.0, g.surf);
         paint_icon(ui, icon::SEARCH, pos2(field.left() + 24.0, field.center().y), 18.0, g.weak);
-        let edit = Rect::from_min_max(pos2(field.left() + 44.0, field.top() + 6.0), pos2(field.right() - 44.0, field.bottom() - 6.0));
+        // The microphone's room.
+        let mic = if cfg!(windows) { 36.0 } else { 0.0 };
+        let edit = Rect::from_min_max(pos2(field.left() + 44.0, field.top() + 6.0), pos2(field.right() - 44.0 - mic, field.bottom() - 6.0));
+        let under = ui.painter().add(egui::Shape::Noop);
         let r = ui.put(edit, TextEdit::singleline(&mut self.query).id(id).hint_text("Search").frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(FontId::proportional(15.0)));
+        self.search_glow.text(ui, under, &r, self.query.is_empty());
         if r.has_focus() {
             ui.painter().rect_stroke(field, 22.0, egui::Stroke::new(1.0, g.weak), egui::StrokeKind::Inside);
         }
         if !empty {
-            let x = Rect::from_center_size(pos2(field.right() - 24.0, field.center().y), vec2(32.0, 32.0));
+            let x = Rect::from_center_size(pos2(field.right() - 24.0 - mic, field.center().y), vec2(32.0, 32.0));
             if g.icon_button(&mut ui.new_child(UiBuilder::new().max_rect(x)), icon::CLOSE, 32.0, false, "Clear").clicked() {
                 self.query.clear();
                 self.focus_search();
             }
         }
+        #[cfg(windows)]
+        self.voice_search(ui, field, r.gained_focus() || r.clicked() || r.changed());
         if r.gained_focus() || r.clicked() || r.changed() {
             self.suggest.open = true;
         }
@@ -403,11 +410,18 @@ impl App {
                         row(ui, &g, v, ui.available_width(), 80.0, Some(i + 1), self.saved(), &mut hits);
                     }
                 } else {
-                    // Search's Shorts come in one row, after the best matches.
-                    let first = if l.shorts.items.is_empty() { 0 } else { (2 * columns(ui.available_width(), glass::tune().card).0).min(l.items.len()) };
+                    // Search's Shorts, and Home's from the feed, come in one row, after the best matches.
+                    let home = page == Page::Home && !l.items.is_empty();
+                    let feed = if home { self.feed.shelf() } else { Default::default() };
+                    let shorts = if home { &feed } else { &l.shorts };
+                    let coming = home && shorts.items.is_empty() && self.feed.loading;
+                    let first = if shorts.items.is_empty() && !coming { 0 } else { (2 * columns(ui.available_width(), glass::tune().card).0).min(l.items.len()) };
                     grid(ui, &l.items[..first], self.saved(), &mut hits);
-                    if !l.shorts.items.is_empty() {
-                        shelf(ui, &g, usize::MAX, &l.shorts, self.saved(), &mut hits);
+                    if coming {
+                        heading(ui, &g, "Shorts");
+                        bones(ui, &g, false, true, 1);
+                    } else if !shorts.items.is_empty() {
+                        shelf(ui, &g, usize::MAX, shorts, self.saved(), &mut hits);
                     }
                     grid(ui, &l.items[first..], self.saved(), &mut hits);
                 }
@@ -536,95 +550,6 @@ impl App {
         });
     }
 
-    /// The Shorts `id` is one of, where it was opened from.
-    fn reel(&self, id: &str) -> &[Video] {
-        let l = &self.list;
-        let shelves = l.channel.iter().flat_map(|c| &c.shelves).chain([&l.shorts]).map(|s| &s.items[..]);
-        shelves.chain([&l.items[..]]).find(|s| s.iter().any(|v| v.id == id)).unwrap_or_default()
-    }
-
-    /// To the next Short, or the one before.
-    pub(super) fn short_step(&mut self, by: isize) {
-        let Some(Page::Short(v)) = self.pages.last() else { return };
-        let reel = self.reel(&v.id);
-        let Some(i) = reel.iter().position(|s| s.id == v.id) else { return };
-        let (to, last) = (i.checked_add_signed(by).and_then(|i| reel.get(i)).map(plain), i + 4 > reel.len());
-        if last && !self.list.loading && self.list.shorts.items.is_empty() {
-            self.load_more();
-        }
-        if let (Some(to), Some(p)) = (to, self.pages.last_mut()) {
-            // The one after it is ready when it is wanted.
-            let after = plain(&to);
-            *p = Page::Short(to);
-            if let Some(n) = self.reel(&after.id).iter().skip_while(|s| s.id != after.id).nth(1).map(|n| n.id.clone()) {
-                self.fetch(&n);
-            }
-        }
-    }
-
-    /// The arrow keys and the wheel move between Shorts.
-    pub(super) fn short_keys(&mut self, ctx: &egui::Context) {
-        let none = egui::Modifiers::NONE;
-        let (up, down, wheel, now) = ctx.input_mut(|i| {
-            let wheel: f32 = i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum();
-            (i.consume_key(none, Key::ArrowUp), i.consume_key(none, Key::ArrowDown), wheel, i.time)
-        });
-        // One turn of the wheel, or one swipe on a touchpad, is one Short.
-        let id = Id::unique("short-wheel");
-        let last: f64 = ctx.data(|d| d.get_temp(id)).unwrap_or(-1.0);
-        if wheel != 0.0 {
-            ctx.data_mut(|d| d.insert_temp(id, now));
-        }
-        let turned = wheel != 0.0 && now - last > 0.25;
-        if down || (turned && wheel < 0.0) {
-            self.short_step(1);
-        } else if up || (turned && wheel > 0.0) {
-            self.short_step(-1);
-        }
-    }
-
-    /// One Short, standing in the middle, and the way to the next.
-    pub(super) fn short_page(&mut self, ui: &mut Ui, v: &Video, backdrop: &glass::Backdrop) {
-        let g = Glass::of(ui);
-        let area = ui.max_rect().with_max_y(ui.max_rect().bottom() - 16.0);
-        let size = vec2((area.height() * 9.0 / 16.0).min(area.width() - 120.0), area.height());
-        let rect = Rect::from_center_size(area.center(), size);
-        self.player_view(ui, rect);
-        backdrop.round(ui.painter(), rect);
-        let reel = self.reel(&v.id);
-        let (at, n) = (reel.iter().position(|s| s.id == v.id).unwrap_or(0), reel.len());
-        let mut step = 0;
-        for (i, (icon, tip, on)) in [(icon::UP, "Previous", at > 0), (icon::DOWN, "Next", at + 1 < n)].into_iter().enumerate() {
-            if on {
-                let r = Rect::from_center_size(pos2(rect.right() + 44.0, area.center().y - 26.0 + 52.0 * i as f32), vec2(44.0, 44.0));
-                if g.icon_button(&mut ui.new_child(UiBuilder::new().id_salt(("short", i)).max_rect(r)), icon, 44.0, true, tip).clicked() {
-                    step = 2 * i as isize - 1;
-                }
-            }
-        }
-        // What it is, to the left where there is room.
-        let full = self.watches.get(&v.id).and_then(|w| w.as_ref().ok()).map_or_else(|| v.clone(), |w| filled(v, w));
-        let info = Rect::from_min_max(pos2(area.left() + PAD, area.bottom() - 170.0), pos2(rect.left() - 24.0, area.bottom()));
-        let mut open = false;
-        if info.width() > 130.0 {
-            let mut child = ui.new_child(UiBuilder::new().max_rect(info).layout(Layout::bottom_up(Align::Min)));
-            child.spacing_mut().item_spacing.y = 8.0;
-            let line = [v.meta.clone(), self.votes.get(&v.id).filter(|v| v.0 > 0).map(|v| format!("{} likes", short(v.0))).unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
-            child.add(egui::Label::new(RichText::new(line).color(g.weak)).truncate());
-            if !full.channel.is_empty() {
-                open = link(&mut child, &g, &full.channel, 14.0, !full.channel_id.is_empty());
-            }
-            let mut job = LayoutJob::simple(full.title.clone(), glass::semibold(17.0), g.text, info.width());
-            job.wrap.max_rows = 4;
-            child.label(job);
-        }
-        if step != 0 {
-            self.short_step(step);
-        } else if open {
-            self.open(Page::Channel { id: full.channel_id, name: full.channel });
-        }
-    }
-
     pub(super) fn playlist_page(&mut self, ui: &mut Ui, name: &str) {
         self.list_view(ui, |app, ui, hits| {
             pad(ui, |ui| {
@@ -713,6 +638,9 @@ impl App {
                     setting(ui, &g, "Glow from cards", "The window takes the colours of the video under the pointer", 60.0, |ui| {
                         g.switch(ui, &mut self.settings.card_glow, "Glow from cards");
                     });
+                    setting(ui, &g, "Search glow", "The window's edges and the letters light up while you search", 60.0, |ui| {
+                        g.switch(ui, &mut self.settings.search_glow, "Search glow");
+                    });
                     setting(ui, &g, "Ambient mode", "The colours of the video spread round the player", 60.0, |ui| {
                         g.switch(ui, &mut self.settings.ambient, "Ambient mode");
                     });
@@ -740,6 +668,13 @@ impl App {
                     });
                     setting(ui, &g, "Autoplay", "The next video plays when one ends", 48.0, |ui| {
                         g.switch(ui, &mut self.settings.autoplay, "Autoplay");
+                    });
+                    setting(ui, &g, "Countdown to the next video", "Time to stay on the one that ended", 320.0, |ui| {
+                        let delays = player::upnext::DELAYS;
+                        let at = delays.iter().position(|d| *d == self.settings.next_delay).unwrap_or(delays.len());
+                        if let Some(i) = g.track(ui, &["Off", "5 s", "10 s", "15 s", "20 s"], at) {
+                            self.settings.next_delay = delays[i];
+                        }
                     });
                     setting(ui, &g, "Captions", "On for every video that has them", 48.0, |ui| {
                         g.switch(ui, &mut self.settings.captions, "Captions");
@@ -996,7 +931,7 @@ pub(super) fn picture(ui: &Ui, url: &str, uv: Rect, rect: Rect, radius: u8) {
 }
 
 /// A placeholder; a soft light passes over all of them together.
-fn bone(ui: &Ui, g: &Glass, rect: Rect, radius: f32) {
+pub(super) fn bone(ui: &Ui, g: &Glass, rect: Rect, radius: f32) {
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -1050,7 +985,7 @@ fn head_bones(ui: &mut Ui, g: &Glass, pic: Vec2, radius: f32, name: &str) {
 }
 
 /// Something to say in place of a list. Whether its button was clicked.
-fn notice(ui: &mut Ui, g: &Glass, title: &str, text: &str, button: Option<&str>) -> bool {
+pub(super) fn notice(ui: &mut Ui, g: &Glass, title: &str, text: &str, button: Option<&str>) -> bool {
     ui.vertical_centered(|ui| {
         ui.add_space(72.0);
         ui.label(RichText::new(title).font(glass::bold(20.0)).color(g.text));

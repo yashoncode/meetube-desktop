@@ -37,7 +37,7 @@ pub struct Extra {
     pub chat: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Comment {
     pub id: String,
     pub author: String,
@@ -55,6 +55,16 @@ pub struct Comment {
     pub creator: bool,
     /// "❤ by @someone", when the channel gave it a heart.
     pub heart: String,
+    /// The picture of who gave it.
+    pub heart_pic: String,
+    pub verified: bool,
+    /// What the account thinks of it, and the likes there are once it is liked.
+    pub liked: Option<bool>,
+    pub likes_liked: String,
+    /// What YouTube takes to like it, not any more, dislike it, not any more; and to reply. Only
+    /// an account is given these.
+    pub acts: [Option<String>; 4],
+    pub reply: Option<String>,
 }
 
 #[derive(Default)]
@@ -64,6 +74,8 @@ pub struct CommentsPage {
     /// Where Top and Newest start, and how many there are ("5,283"); on the first page only.
     pub sorts: [Option<String>; 2],
     pub count: String,
+    /// What YouTube takes to add a comment; only an account is given it.
+    pub create: Option<String>,
 }
 
 /// One line of a transcript, from `at` seconds.
@@ -92,6 +104,20 @@ impl Yt {
     /// A page of the comments of `video`, or of the replies to one.
     pub async fn comments(&self, video: &str, token: &str) -> anyhow::Result<CommentsPage> {
         Ok(comments(&self.web("next", json!({"continuation": token})).await?, video))
+    }
+
+    /// Likes or dislikes a comment, or not any more: one of its `acts`.
+    pub async fn act_on_comment(&self, action: &str) -> anyhow::Result<()> {
+        done(&self.change_with("comment/perform_comment_action", json!({"actions": [action]})).await?)
+    }
+
+    /// Adds a comment to `video` with `create`, or replies with a comment's `reply`. As it is on
+    /// YouTube, if the answer has it.
+    pub async fn write_comment(&self, video: &str, token: &str, reply: bool, text: &str) -> anyhow::Result<Option<Comment>> {
+        let (to, name) = if reply { ("comment/create_comment_reply", "createReplyParams") } else { ("comment/create_comment", "createCommentParams") };
+        let r = self.change_with(to, json!({"commentText": text, name: token})).await?;
+        done(&r)?;
+        Ok(comments(&r, video).items.pop())
     }
 
     /// The transcript, from a caption track's address.
@@ -176,23 +202,58 @@ fn go(cmd: &Value, label: &str, video: &str) -> Option<Go> {
     (to.starts_with("https://") || to.starts_with("http://")).then_some(Go::Web(to))
 }
 
+/// Whether YouTube did it: it may answer 200 and say no.
+fn done(r: &Value) -> anyhow::Result<()> {
+    let mut no = None;
+    walk(r, &mut |k, v| {
+        if k == "actionResult" || k == "actionResults" {
+            no = no.or(v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice).iter().filter_map(|a| a["status"].as_str()).find(|s| *s != "STATUS_SUCCEEDED"));
+        }
+    });
+    no.map_or(Ok(()), |s| Err(anyhow::anyhow!("it was refused ({s})")))
+}
+
+/// The first `field` of an `endpoint` in `v`.
+fn param(v: &Value, endpoint: &str, field: &str) -> Option<String> {
+    let mut out = None;
+    walk(v, &mut |k, v| {
+        if k == endpoint && out.is_none() {
+            out = v[field].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        }
+    });
+    out
+}
+
 fn comments(r: &Value, video: &str) -> CommentsPage {
     let mut out = CommentsPage::default();
-    let (mut entities, mut hearted) = (HashMap::new(), HashMap::new());
+    let (mut entities, mut states, mut surfaces) = (HashMap::new(), HashMap::new(), HashMap::new());
     walk(r, &mut |k, v| match k {
         "commentEntityPayload" => drop(entities.insert(str_at(&v["properties"]["commentId"]), v)),
-        "engagementToolbarStateEntityPayload" => drop(hearted.insert(str_at(&v["key"]), v["heartState"] == "TOOLBAR_HEART_STATE_HEARTED")),
-        "commentsHeaderRenderer" => out.count = text(&v["countText"]).split(' ').next().unwrap_or_default().to_owned(),
+        "engagementToolbarStateEntityPayload" => drop(states.insert(str_at(&v["key"]), v)),
+        "engagementToolbarSurfaceEntityPayload" => drop(surfaces.insert(str_at(&v["key"]), v)),
+        "commentsHeaderRenderer" => {
+            out.count = text(&v["countText"]).split(' ').next().unwrap_or_default().to_owned();
+            out.create = param(&v["createRenderer"], "createCommentEndpoint", "createCommentParams");
+        }
         "sortFilterSubMenuRenderer" => out.sorts = [0, 1].map(|i| token(&v["subMenuItems"][i])),
         _ => {}
     });
     walk(r, &mut |k, v| {
-        for item in v.as_array().filter(|_| k == "continuationItems").into_iter().flatten() {
+        let items = match k {
+            "continuationItems" => v.as_array().map_or(&[][..], Vec::as_slice),
+            // One just written.
+            "createCommentAction" | "createCommentReplyAction" => std::slice::from_ref(&v["contents"]),
+            _ => &[],
+        };
+        for item in items {
             let thread = &item["commentThreadRenderer"];
-            let model = if thread.is_null() { &item["commentViewModel"] } else { &thread["commentViewModel"]["commentViewModel"] };
+            let model = if thread.is_null() { &item["commentViewModel"] } else { &thread["commentViewModel"] };
+            let model = if model["commentViewModel"].is_null() { model } else { &model["commentViewModel"] };
             if let Some(e) = model["commentId"].as_str().and_then(|id| entities.get(id)) {
                 let (p, a, t) = (&e["properties"], &e["author"], &e["toolbar"]);
                 let name = str_at(&a["displayName"]);
+                let state = states.get(&str_at(&model["toolbarStateKey"])).copied().unwrap_or(&Value::Null);
+                let surface = surfaces.get(&str_at(&model["toolbarSurfaceKey"])).copied().unwrap_or(&Value::Null);
                 out.items.push(Comment {
                     id: str_at(&p["commentId"]),
                     // A few channels have no name here, only their address.
@@ -206,7 +267,17 @@ fn comments(r: &Value, video: &str) -> CommentsPage {
                     replies: token(&thread["replies"]),
                     pinned: text(&model["pinnedText"]),
                     creator: a["isCreator"] == true,
-                    heart: if hearted.get(&str_at(&model["toolbarStateKey"])) == Some(&true) { str_at(&t["heartActiveTooltip"]) } else { String::new() },
+                    heart: if state["heartState"] == "TOOLBAR_HEART_STATE_HEARTED" { str_at(&t["heartActiveTooltip"]) } else { String::new() },
+                    heart_pic: str_at(&t["creatorThumbnailUrl"]),
+                    verified: a["isVerified"] == true || a["isArtist"] == true,
+                    liked: match state["likeState"].as_str() {
+                        Some("TOOLBAR_LIKE_STATE_LIKED") => Some(true),
+                        Some("TOOLBAR_LIKE_STATE_DISLIKED") => Some(false),
+                        _ => None,
+                    },
+                    likes_liked: str_at(&t["likeCountLiked"]).trim().to_owned(),
+                    acts: ["likeCommand", "unlikeCommand", "dislikeCommand", "undislikeCommand"].map(|c| param(&surface[c], "performCommentActionEndpoint", "action")),
+                    reply: param(&surface["replyCommand"], "createCommentReplyEndpoint", "createReplyParams"),
                 });
             } else if let Some(t) = token(&item["continuationItemRenderer"]) {
                 out.cont = Some(t);
@@ -318,6 +389,39 @@ mod tests {
         let (a, b) = (&p.items[0], &p.items[1]);
         assert_eq!((a.author.as_str(), a.creator, a.pinned.as_str(), a.heart.as_str(), a.replies.as_deref(), a.reply_count.as_str()), ("@me", true, "Pinned by @me", "❤ by @me", Some("replies"), "16"));
         assert_eq!((b.author.as_str(), b.creator, b.pinned.as_str(), b.heart.as_str(), b.replies.as_deref()), ("root", false, "", "", None));
+    }
+
+    /// The parts of a real answer that matter; signed out, the commands are there without tokens.
+    #[test]
+    fn what_an_account_may_do_with_a_comment() {
+        let act = |t: &str| json!({"innertubeCommand": {"clickTrackingParams": "x", "performCommentActionEndpoint": {"action": t}}});
+        let answer = |signed_in: bool| {
+            let bare = json!({"innertubeCommand": {"clickTrackingParams": "x"}});
+            let [like, unlike, dislike, undislike] = ["l", "ul", "d", "ud"].map(|t| if signed_in { act(t) } else { bare.clone() });
+            let button = |k: &str, p: &str| json!({"buttonRenderer": {"serviceEndpoint": {k: {p: "write"}}}});
+            let sign_in = json!({"innertubeCommand": {"modalEndpoint": {"modal": {}}}});
+            let reply = if signed_in { json!({"innertubeCommand": {"createCommentReplyDialogEndpoint": {"dialog": {"commentReplyDialogRenderer": {"replyButton": button("createCommentReplyEndpoint", "createReplyParams")}}}}}) } else { sign_in };
+            let create = if signed_in { json!({"commentSimpleboxRenderer": {"submitButton": button("createCommentEndpoint", "createCommentParams")}}) } else { json!({"commentSimpleboxRenderer": {"prepareAccountEndpoint": {}}}) };
+            json!({"items": [{"continuationItems": [{"commentsHeaderRenderer": {"createRenderer": create}}, {"commentThreadRenderer": {"commentViewModel": {"commentViewModel": {"commentId": "a", "toolbarStateKey": "s", "toolbarSurfaceKey": "f"}}}}]}], "mutations": [
+                {"commentEntityPayload": {"properties": {"commentId": "a"}, "author": {"isVerified": true}, "toolbar": {"likeCountLiked": "8", "likeCountNotliked": "7"}}},
+                {"engagementToolbarStateEntityPayload": {"key": "s", "likeState": if signed_in { "TOOLBAR_LIKE_STATE_LIKED" } else { "TOOLBAR_LIKE_STATE_INDIFFERENT" }}},
+                {"engagementToolbarSurfaceEntityPayload": {"key": "f", "likeCommand": like, "unlikeCommand": unlike, "dislikeCommand": dislike, "undislikeCommand": undislike, "replyCommand": reply}}]})
+        };
+        let p = comments(&answer(true), "v");
+        let c = &p.items[0];
+        assert_eq!((p.create.as_deref(), c.reply.as_deref(), c.liked, c.verified, c.likes.as_str(), c.likes_liked.as_str()), (Some("write"), Some("write"), Some(true), true, "7", "8"));
+        assert_eq!(c.acts, ["l", "ul", "d", "ud"].map(|t| Some(t.to_owned())));
+        let p = comments(&answer(false), "v");
+        assert_eq!((&p.create, &p.items[0].reply, &p.items[0].acts, p.items[0].liked), (&None, &None, &[const { None }; 4], None));
+    }
+
+    #[test]
+    fn a_written_comment_comes_back_or_is_refused() {
+        let entity = json!({"commentEntityPayload": {"properties": {"commentId": "n", "content": {"content": "Hi"}}}});
+        let r = json!({"actionResult": {"status": "STATUS_SUCCEEDED"}, "actions": [{"createCommentReplyAction": {"contents": {"commentViewModel": {"commentId": "n"}}}}], "mutations": [entity]});
+        assert!(done(&r).is_ok());
+        assert_eq!(comments(&r, "v").items[0].text.text, "Hi");
+        assert!(done(&json!({"actionResults": [{"status": "STATUS_SUCCEEDED"}, {"status": "STATUS_FAILED"}]})).is_err());
     }
 
     #[test]

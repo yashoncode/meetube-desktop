@@ -4,6 +4,8 @@ use egui::{Response, Role, TextureId, WidgetInfo};
 
 use super::*;
 
+pub(super) mod upnext;
+
 /// The buttons' pills over the video, and the buttons in them.
 const PILL: f32 = 44.0;
 const TOOL: f32 = 40.0;
@@ -18,6 +20,8 @@ enum Act {
     Toggle,
     Seek(f64),
     Next,
+    /// No next video: the countdown ends.
+    Stay,
     Prev,
     Mute,
     Volume(f64),
@@ -43,7 +47,7 @@ enum Act {
 
 /// The video as drawn this frame: its texture and where it is.
 #[derive(Clone, Copy)]
-struct Pic {
+pub(super) struct Pic {
     tex: Option<TextureId>,
     rect: Rect,
 }
@@ -97,12 +101,27 @@ impl App {
         }
         let Some(Ok(player)) = &mut self.player else { return };
         // The page's video is still loading: not the last one's picture and controls under its name.
-        if let Some(Page::Watch(v)) = self.pages.last()
+        if let Some(page @ (Page::Watch(v) | Page::Short(v))) = self.pages.last()
             && self.now.as_ref().is_none_or(|n| n.video.id != v.id)
         {
             match self.streams.get(&v.id) {
-                Some((_, Err(e))) => message(ui, rect, e),
-                _ => spinner(ui, rect),
+                Some((_, Err(e))) => {
+                    message(ui, rect, e);
+                    // YouTube's own player takes over.
+                    if e.starts_with(yt::REFUSED) {
+                        self.embed_at = Some((v.id.clone(), rect.intersect(ui.clip_rect())));
+                        #[cfg(windows)]
+                        if !matches!(&self.embed, Some((id, _)) if *id == v.id) {
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
+                _ => {
+                    if matches!(page, Page::Short(_)) {
+                        shorts::paint_still(ui, &v.id, rect);
+                    }
+                    spinner(ui, rect);
+                }
             }
             return;
         }
@@ -112,6 +131,10 @@ impl App {
             egui::Image::new(n.video.thumb()).uv(THUMB_UV).paint_at(ui, inside(rect));
         }
         let clock = Clock::of(player);
+        // Until mpv has the first frame.
+        if let (Some(Page::Short(v)), true) = (self.pages.last(), clock.loading && clock.pos < 0.05) {
+            shorts::paint_still(ui, &v.id, rect);
+        }
         let paused = player.paused();
         let error = player.error.as_ref();
         if let Some(e) = error {
@@ -158,6 +181,9 @@ impl App {
             self.controls(&mut child, pic, &clock, paused, &mut acts)
         };
         ui.data_mut(|d| d.insert_temp(busy, in_use));
+        if let Some(n) = self.counting() {
+            upnext::card(ui, pic, &n, false, &mut acts);
+        }
         extras::paint_flash(&self.flash, ui, pic.tex.map(|t| (t, rect)), rect);
         self.player_acts(acts);
     }
@@ -222,7 +248,7 @@ impl App {
                 acts.push(Act::Prev);
             }
         }
-        let after = self.after().filter(|v| !v.title.is_empty()).map(|v| format!("Next: {} (Shift+N)", v.title));
+        let after = self.after().filter(|v| !is_short && !v.title.is_empty()).map(|v| format!("Next: {} (Shift+N)", v.title));
         let r = round(ui, icon::NEXT, "next", after.as_deref().unwrap_or("Next (Shift+N)"));
         used(&r);
         if r.clicked() {
@@ -358,13 +384,16 @@ impl App {
             let on = self.settings.autoplay;
             let tip = if on { "Autoplay is on: the next video plays when this one ends" } else { "Autoplay is off: it stops when this one ends" };
             let mut child = ui.new_child(UiBuilder::new().id_salt("autoplay").max_rect(Rect::from_min_size(pos2(at.left() + 2.0, y - 14.0), vec2(48.0, 28.0))));
-            let r = g.switch(&mut child, &mut self.settings.autoplay, "Autoplay").on_hover_text(tip);
+            // Glass on glass: a lighter pane with a rim of light.
+            let pane = Glass { accent: Color32::from_white_alpha(44), weak: Color32::TRANSPARENT, ..g };
+            let r = pane.switch(&mut child, &mut self.settings.autoplay, "Autoplay").on_hover_text(tip);
             used(&r);
             // Its knob says what it is for.
             let t = child.ctx().animate_bool(r.id, self.settings.autoplay);
             let knob = pos2(egui::lerp(r.rect.left() + 14.0..=r.rect.right() - 14.0, t), r.rect.center().y);
-            let (disc, ink) = if on { (super::INK, Color32::WHITE) } else { (g.weak, super::INK) };
-            child.painter().circle_filled(knob, 10.0, disc);
+            let (disc, ink) = if on { (Color32::from_white_alpha(235), super::INK) } else { (Color32::from_white_alpha(60), Color32::WHITE) };
+            child.painter().rect_stroke(r.rect, 14.0, egui::Stroke::new(1.0, g.rim), egui::StrokeKind::Inside);
+            child.painter().circle_filled(knob, 10.5, disc);
             paint_icon(&child, if on { icon::PLAY } else { icon::PAUSE }, knob, 14.0, ink);
         }
         busy || menu.is_some()
@@ -380,6 +409,7 @@ impl App {
                     }
                 }
                 Act::Next => self.next_video(),
+                Act::Stay => self.countdown = None,
                 Act::Prev => self.prev_video(),
                 Act::Mute => {
                     self.settings.muted = !self.settings.muted;
@@ -440,6 +470,7 @@ impl App {
 
     /// The video playing, small, in a corner while you browse.
     pub(super) fn mini_player(&mut self, ctx: &egui::Context) {
+        let next = self.counting();
         let Some(playing) = &self.now else { return };
         let win = ctx.content_rect();
         let w = if win.width() < 1000.0 { 320.0 } else { 400.0 } * self.settings.look.mini_scale();
@@ -498,7 +529,7 @@ impl App {
             }
             let clock = Clock::of(player);
 
-            small_controls(ui, pic, top, &clock, player, [(Act::Open, "Expand (I)"), (Act::Close, "Close")], &mut acts);
+            small_controls(ui, pic, top, &clock, player, [(Act::Open, "Expand (I)"), (Act::Close, "Close")], next.as_ref(), &mut acts);
             let (seek, _) = seek_bar(ui, pic, rect.with_min_y(rect.bottom() - 14.0), &clock, playing, false);
             acts.extend(seek.map(Act::Seek));
             extras::paint_flash(&self.flash, ui, pic.tex.map(|t| (t, rect)), rect);
@@ -520,6 +551,7 @@ impl App {
         if resp.clicked() {
             acts.push(Act::Toggle);
         }
+        let next = self.counting();
         // Nothing left to show, as when the next video can't play: the window says why.
         let (Some(Ok(player)), Some(playing)) = (&mut self.player, &self.now) else { return self.toggle_pip() };
         let audio_only = self.settings.sound.audio_only;
@@ -528,7 +560,7 @@ impl App {
             egui::Image::new(n.video.thumb()).uv(THUMB_UV).paint_at(ui, inside(rect));
         }
         let clock = Clock::of(player);
-        small_controls(ui, pic, 0.into(), &clock, player, [(Act::Pip, "Back to the window (P)"), (Act::ClosePip, "Close")], &mut acts);
+        small_controls(ui, pic, 0.into(), &clock, player, [(Act::Pip, "Back to the window (P)"), (Act::ClosePip, "Close")], next.as_ref(), &mut acts);
         let (seek, _) = seek_bar(ui, pic, rect.with_min_y(rect.bottom() - 14.0), &clock, playing, false);
         acts.extend(seek.map(Act::Seek));
         extras::paint_flash(&self.flash, ui, pic.tex.map(|t| (t, rect)), rect);
@@ -537,8 +569,8 @@ impl App {
 }
 
 /// What a small video shows under the pointer: `corners`' two buttons (top left and right), -10,
-/// play and next in the middle, the time bottom left. And, at any time, that it loads or failed.
-fn small_controls(ui: &mut Ui, pic: Pic, radius: egui::CornerRadius, clock: &Clock, player: &mpv::Player, corners: [(Act, &str); 2], acts: &mut Vec<Act>) {
+/// play and next in the middle (or what is `next`, counting down), the time bottom left. And, at any time, that it loads or failed.
+fn small_controls(ui: &mut Ui, pic: Pic, radius: egui::CornerRadius, clock: &Clock, player: &mpv::Player, corners: [(Act, &str); 2], next: Option<&upnext::Next>, acts: &mut Vec<Act>) {
     let (rect, paused) = (pic.rect, player.paused());
     let t = ui.ctx().animate_bool_with_time(egui::Id::unique("mini-shown"), ui.rect_contains_pointer(rect), 0.15);
     if t > 0.0 {
@@ -557,15 +589,17 @@ fn small_controls(ui: &mut Ui, pic: Pic, radius: egui::CornerRadius, clock: &Clo
                 acts.push(act);
             }
         }
-        let r = circle(ui, c - vec2(66.0, 0.0), TOOL);
-        if spot(ui, r, "back", "Back 10 seconds (J)").clicked() {
-            acts.push(Act::Seek(clock.pos - 10.0));
+        if next.is_none() {
+            let r = circle(ui, c - vec2(66.0, 0.0), TOOL);
+            if spot(ui, r, "back", "Back 10 seconds (J)").clicked() {
+                acts.push(Act::Seek(clock.pos - 10.0));
+            }
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "-10", glass::semibold(13.0), Color32::WHITE);
         }
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, "-10", glass::semibold(13.0), Color32::WHITE);
-        if !clock.loading && player.error.is_none() && tool(ui, circle(ui, c, 56.0), if paused { icon::PLAY } else { icon::PAUSE }, "play", if paused { "Play (K)" } else { "Pause (K)" }, false).clicked() {
+        if next.is_none() && !clock.loading && player.error.is_none() && tool(ui, circle(ui, c, 56.0), if paused { icon::PLAY } else { icon::PAUSE }, "play", if paused { "Play (K)" } else { "Pause (K)" }, false).clicked() {
             acts.push(Act::Toggle);
         }
-        if tool(ui, circle(ui, c + vec2(66.0, 0.0), TOOL), icon::NEXT, "next", "Next (Shift+N)", false).clicked() {
+        if next.is_none() && tool(ui, circle(ui, c + vec2(66.0, 0.0), TOOL), icon::NEXT, "next", "Next (Shift+N)", false).clicked() {
             acts.push(Act::Next);
         }
         let (at, total) = clock.labels();
@@ -579,6 +613,9 @@ fn small_controls(ui: &mut Ui, pic: Pic, radius: egui::CornerRadius, clock: &Clo
         message(ui, rect.shrink2(vec2(0.0, 40.0)), e);
     } else if clock.loading {
         spinner(ui, rect);
+    }
+    if let Some(n) = next {
+        upnext::card(ui, pic, n, true, acts);
     }
 }
 
@@ -619,7 +656,7 @@ impl Fit {
 }
 
 /// mpv's frame at `rect`, in the screen's own pixels.
-fn picture(ui: &Ui, player: &mut mpv::Player, gl: Option<&glow::Context>, rect: Rect, corners: egui::CornerRadius) -> Pic {
+pub(super) fn picture(ui: &Ui, player: &mut mpv::Player, gl: Option<&glow::Context>, rect: Rect, corners: egui::CornerRadius) -> Pic {
     let ppp = ui.ctx().pixels_per_point();
     let tex = gl.and_then(|gl| player.render(gl, [(rect.width() * ppp).round() as i32, (rect.height() * ppp).round() as i32]));
     if let Some(t) = tex {
@@ -713,8 +750,14 @@ fn seek_bar(ui: &Ui, pic: Pic, rect: Rect, clock: &Clock, playing: &Now, big: bo
     for s in &playing.segments {
         p.rect_filled(part(frac(s.start, dur), frac(s.end, dur)), 0.0, Color32::from_rgb(0, 212, 0));
     }
-    if active {
-        p.circle_filled(pos2(x(played), y), 7.0, glass::seek());
+    let head = pos2(x(played), y);
+    if played > 0.0 && played < 1.0 {
+        seekhead::glow(&p.with_clip_rect(pic.rect.intersect(p.clip_rect())), head, rect.left(), if big { 1.0 } else { 0.7 });
+        p.circle_filled(head, h / 2.0, glass::seek());
+    }
+    // The big one's is there as long as the controls are.
+    if active || (big && dur > 0.0) {
+        seekhead::thumb(ui, glass::tune().thumb, head, if active { 8.0 } else { 6.5 });
     }
     if let Some(f) = held.or(resp.hover_pos().filter(|_| dur > 0.0).map(|p| frac((p.x - rect.left()) as f64, rect.width() as f64))) {
         let t = f as f64 * dur;

@@ -9,7 +9,7 @@ MeeTube is not affiliated with, or endorsed by, YouTube or Google.
 | | |
 |:--|:--|
 | Home | Watched lately, For you (what your recent videos suggest), and topic chips |
-| Search | Suggestions, recent searches, filters; a pasted YouTube link opens its video, channel or playlist |
+| Search | Suggestions, recent searches, voice, filters; a pasted YouTube link opens its video, channel or playlist |
 | Watch page | Up next, comments with replies, chapters, a transcript that follows the video, live chat to read |
 | Player | GPU decoding through libmpv: H.264, VP9 and AV1 up to 4K; chapters and previews on the seek bar, queue, speed, captions, loop, sleep timer, full screen, cinema mode; goes on where you left off |
 | Mini player | Keeps playing in a corner while you browse, or in a small window on top of the others |
@@ -71,6 +71,9 @@ What goes to others, who see your IP address as with any site:
 
 - **YouTube (Google)**: searches, and the videos and channels you open. Holding the pointer on a
   video loads it ahead, and For you asks about the last four videos in your history.
+- **Microsoft**: what you say in voice search. Windows does the recognition, and with its online speech
+  recognition the sound goes to Microsoft. It listens only from the microphone button until you stop
+  speaking or cancel. MeeTube never records or keeps the sound.
 - **SponsorBlock** (sponsor.ajay.app): the id of each video you play. Off with Settings, Skip sponsors.
 - **GitHub** (raw.githubusercontent.com): the list of headphones and the profile you pick, if you use Headphone correction.
 - **Return YouTube Dislike** (returnyoutubedislikeapi.com): the id of each video you play.

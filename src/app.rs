@@ -21,10 +21,17 @@ use crate::yt_player::{Board, Chapter};
 mod account;
 mod browse;
 mod customize;
+#[cfg(windows)]
+mod embed;
 mod extras;
 mod player;
 mod queue;
+mod seekhead;
+mod shorts;
 mod sound;
+mod typing;
+#[cfg(windows)]
+mod voice;
 mod watch;
 
 const TOPICS: [&str; 8] = ["Music", "Gaming", "News", "Live", "Sports", "Podcasts", "Comedy", "Tech"];
@@ -35,6 +42,8 @@ const CARD_GAP: f32 = 24.0;
 const CARD_TEXT: f32 = 74.0;
 /// From a panel's sides to what is in it.
 const PAD: f32 = 24.0;
+/// The rail with its names.
+const RAIL_W: f32 = 200.0;
 /// Ambient mode's speeds: every how many seconds it looks at the video.
 const AMBIENT: [(&str, f64); 4] = [("Instant", 0.1), ("Fast", 0.5), ("Normal", 2.0), ("Slow", 4.0)];
 const HISTORY_MAX: usize = 300;
@@ -47,7 +56,9 @@ enum Page {
     Home,
     Search(String),
     Watch(Video),
-    /// One of the Shorts of the list it was opened from.
+    /// The feed of Shorts, until its first is here.
+    Shorts,
+    /// One of the Shorts of the feed, or of the list it was opened from.
     Short(Video),
     /// `id` may be an "@handle".
     Channel { id: String, name: String },
@@ -61,10 +72,14 @@ enum Page {
 
 enum Msg {
     List { key: u64, append: bool, page: anyhow::Result<yt::Page> },
+    Shorts { key: u64, page: anyhow::Result<yt::Page> },
     /// A channel or a playlist, or more of one.
     Browse { key: u64, got: anyhow::Result<browse::Got> },
     /// What the search field offers for what was typed.
     Suggest(String, Vec<String>),
+    /// From the listen of this number.
+    #[cfg(windows)]
+    Voice(u64, crate::voice::Heard),
     Watch(String, anyhow::Result<Watch>),
     Streams(String, anyhow::Result<Streams>),
     /// The HLS streams to go on from `f64` seconds with.
@@ -78,6 +93,7 @@ enum Msg {
     /// A video's picture, a few pixels' worth (none: it failed).
     Wash(String, Option<egui::ColorImage>),
     /// The sign-in window closed, with the session's cookies unless it was given up.
+    #[cfg_attr(not(windows), allow(dead_code))]
     SignedIn(anyhow::Result<Option<String>>),
     Account(anyhow::Result<yt::Account>),
     Later(Vec<Video>),
@@ -144,6 +160,8 @@ struct Settings {
     speed: f64,
     max_height: u32,
     autoplay: bool,
+    /// Seconds before the next video, 0 at once.
+    next_delay: u8,
     sponsorblock: bool,
     captions: bool,
     /// The captions last picked, by name.
@@ -155,6 +173,8 @@ struct Settings {
     accent_from_video: bool,
     /// The window glows in the colours of the card under the pointer, and of the video being watched.
     card_glow: bool,
+    /// The window's edges and the letters glow while the search is used.
+    search_glow: bool,
     ambient: bool,
     /// How closely it follows the video: an index of `AMBIENT`.
     ambient_speed: usize,
@@ -171,7 +191,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, sponsorblock: true, captions: false, caption: String::new(), theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false, accent_from_video: true, rail_open: false, mini_corner: 3, card_glow: true, ambient: true, ambient_speed: 1, look: Default::default(), sound: Default::default() }
+        Self { volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, next_delay: 10, sponsorblock: true, captions: false, caption: String::new(), theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false, accent_from_video: true, rail_open: false, mini_corner: 3, card_glow: true, search_glow: true, ambient: true, ambient_speed: 1, look: Default::default(), sound: Default::default() }
     }
 }
 
@@ -189,6 +209,9 @@ pub struct App {
     /// The lists of pages left, for Back.
     kept: Vec<(Page, Instant, List)>,
     suggest: browse::Suggest,
+    #[cfg(windows)]
+    voice: voice::Voice,
+    search_glow: typing::SearchGlow,
     recent: Vec<String>,
     filters_open: bool,
     next_key: u64,
@@ -198,6 +221,7 @@ pub struct App {
     fetching: HashSet<String>,
     votes: HashMap<String, (u64, u64)>,
     panel: watch::Panel,
+    feed: shorts::Feed,
     /// The colours of the cards hovered, by video (none: they couldn't be had).
     washes: HashMap<String, Option<egui::ColorImage>>,
     /// The card the window glows from, and when the pointer was last on it.
@@ -217,6 +241,8 @@ pub struct App {
     now: Option<Now>,
     /// The video to go on with in the mini player, once its streams are here.
     upcoming: Option<Video>,
+    /// To the next video, after one ended.
+    countdown: Option<player::upnext::Countdown>,
     fullscreen: bool,
     side_tab: usize,
     pointer_moved: f64,
@@ -224,6 +250,11 @@ pub struct App {
     saved: Vec<Video>,
     /// The channels pinned to the rail, in its order, as a video of each.
     glide: extras::Glide,
+    /// YouTube's own player and the video in it (none when it couldn't open), and where the page
+    /// wants one.
+    #[cfg(windows)]
+    embed: Option<(String, Option<embed::Embed>)>,
+    embed_at: Option<(String, Rect)>,
     pinned: Vec<Video>,
     settings: Settings,
     account: Option<yt::Account>,
@@ -278,6 +309,9 @@ impl App {
             list_page: None,
             kept: Vec::new(),
             suggest: Default::default(),
+            #[cfg(windows)]
+            voice: Default::default(),
+            search_glow: Default::default(),
             recent,
             filters_open: false,
             next_key: 0,
@@ -286,6 +320,7 @@ impl App {
             fetching: HashSet::new(),
             votes: HashMap::new(),
             panel: Default::default(),
+            feed: Default::default(),
             washes: HashMap::new(),
             glow: None,
             ambient: None,
@@ -298,12 +333,16 @@ impl App {
             player: None,
             now: None,
             upcoming: None,
+            countdown: None,
             fullscreen: false,
             side_tab: 0,
             pointer_moved: 0.0,
             history,
             saved,
             glide: Default::default(),
+            #[cfg(windows)]
+            embed: None,
+            embed_at: None,
             pinned: get("pinned").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             settings,
             account: None,
@@ -323,6 +362,7 @@ impl App {
         };
         app.apply_look();
         app.apply_fonts();
+        app.apply_thumb();
         // Closed in full screen, the window is restored to it.
         app.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         if app.signed_in() {
@@ -583,7 +623,10 @@ impl App {
                     }
                 }
                 Msg::Browse { key, got } if key == self.list.key => self.got(got),
+                Msg::Shorts { key, page } => self.got_shorts(key, page),
                 Msg::Suggest(of, items) => self.suggested(of, items),
+                #[cfg(windows)]
+                Msg::Voice(key, heard) => self.heard(key, heard),
                 Msg::Watch(id, w) => {
                     self.fetching.remove(&format!("w{id}"));
                     if let Ok(w) = &w {
@@ -617,7 +660,14 @@ impl App {
                         }
                     }
                 }
-                Msg::Panel(id, got) if id == self.panel.id => self.panel.take(got),
+                Msg::Panel(id, got) => {
+                    if let Some(e) = got.refused() {
+                        self.say(e);
+                    }
+                    if id == self.panel.id {
+                        self.panel.take(got);
+                    }
+                }
                 Msg::Segments(id, s) => {
                     if let Some(n) = self.now.as_mut().filter(|n| n.video.id == id) {
                         n.segments = s;
@@ -666,11 +716,13 @@ impl App {
         if let Some(id) = crate::instance::link().and_then(|l| video_id(&l)) {
             self.open(Page::Watch(Video { id, ..Default::default() }));
         }
+        self.follow_shorts();
         let page = self.page();
         // Thumbnails decoded for the page left behind are let go: memory stays flat however
         // long the browsing (coming back fetches them again, quickly).
         if self.shown.as_ref() != Some(&page) {
-            if self.shown.is_some() {
+            // A Short leads to the next, whose picture is wanted at once.
+            if self.shown.as_ref().is_some_and(|s| !matches!((s, &page), (Page::Short(_), Page::Short(_)))) {
                 self.ctx.forget_all_images();
             }
             self.shown = Some(page.clone());
@@ -691,7 +743,7 @@ impl App {
         if let Some(v) = wanted.cloned() {
             self.fetch(&v.id);
             let playing = self.now.as_ref().is_some_and(|n| n.video.id == v.id);
-            if !playing && self.player.as_ref().is_some_and(|p| p.is_ok()) && matches!(self.streams.get(&v.id), Some((_, Ok(_)))) {
+            if !playing && !self.sliding() && self.player.as_ref().is_some_and(|p| p.is_ok()) && matches!(self.streams.get(&v.id), Some((_, Ok(_)))) {
                 let v = v.clone();
                 self.play(&v, 0.0);
             } else if !playing
@@ -778,13 +830,14 @@ impl App {
         }
         if matches!(self.sleep, Some(extras::Sleep::At(t)) if Instant::now() >= t) {
             self.sleep = None;
+            self.countdown = None;
             player.set_paused(true);
         }
         let ended = player.ended();
         // Every time it ends: it may have been wound back.
         if ended && !std::mem::replace(&mut now.ended, ended) {
             if self.sleep.take_if(|s| *s == extras::Sleep::EndOfVideo).is_none() && (self.settings.autoplay || !self.queue.is_empty()) {
-                self.next_video();
+                self.over(Instant::now());
             }
         } else {
             now.ended = ended;
@@ -811,6 +864,17 @@ impl App {
             self.short_keys(ctx);
         }
         let pressed = |k: Key| extras::tapped(ctx, k);
+        if self.countdown.is_some() && !egui::Popup::is_any_open(ctx) {
+            if pressed(Key::Escape) {
+                self.countdown = None;
+                return;
+            }
+            // A button the keyboard is on takes it as its click.
+            if pressed(Key::Enter) && ctx.memory(|m| m.focused().is_none()) {
+                self.next_video();
+                return;
+            }
+        }
         // One that closes a menu does only that.
         if pressed(Key::Escape) && !egui::Popup::is_any_open(ctx) {
             if self.fullscreen {
@@ -822,6 +886,9 @@ impl App {
         if pressed(Key::Slash) && !self.fullscreen {
             self.focus_search();
         }
+        if pressed(Key::T) && !self.fullscreen && !self.pip && matches!(self.page(), Page::Watch(_)) {
+            self.settings.cinema = !self.settings.cinema;
+        }
         if self.now.is_none() {
             return;
         }
@@ -829,7 +896,7 @@ impl App {
             if self.pip {
                 self.toggle_pip();
             }
-            if !matches!(self.page(), Page::Watch(_)) {
+            if !matches!(self.page(), Page::Watch(_) | Page::Short(_)) {
                 let v = self.now.as_ref().map(|n| n.video.clone()).unwrap_or_default();
                 self.open(Page::Watch(v));
             }
@@ -844,9 +911,6 @@ impl App {
                 }
                 _ => {}
             }
-        }
-        if pressed(Key::T) && !self.fullscreen && !self.pip && matches!(self.page(), Page::Watch(_)) {
-            self.settings.cinema = !self.settings.cinema;
         }
         if pressed(Key::N) && extras::shifted(ctx) {
             self.next_video();
@@ -917,24 +981,24 @@ impl App {
         self.search_field(ui, Rect::from_min_size(pos2((rect.center().x - w / 2.0).max(x), rect.top()), vec2(w, rect.height())));
     }
 
-    /// The rail: the pages, the pinned channels and Settings; `open`, their names too.
-    fn rail(&mut self, ui: &mut Ui, open: bool) {
+    /// The rail: the pages, the pinned channels and Settings; `open` (0 to 1), their names too.
+    fn rail(&mut self, ui: &mut Ui, open: f32) {
         let g = Glass::of(ui);
         let page = self.page();
         let rect = ui.max_rect();
         let mut y = rect.top();
-        if g.icon_button(ui, icon::RAIL, 44.0, false, if open { "Icons only" } else { "Show names" }).clicked() {
-            self.settings.rail_open = !open;
+        if g.icon_button(ui, icon::RAIL, 44.0, false, if self.settings.rail_open { "Icons only" } else { "Show names" }).clicked() {
+            self.settings.rail_open = !self.settings.rail_open;
         }
         y += 44.0 + PAD;
-        let mut rows = vec![(icon::HOME, icon::HOME_FILL, "Home", Page::Home)];
+        let mut rows = vec![(icon::HOME, icon::HOME_FILL, "Home", Page::Home), (icon::SHORTS, icon::SHORTS_FILL, "Shorts", Page::Shorts)];
         if self.signed_in() {
             rows.extend(account::FEEDS.map(|(off, on, name, id)| (off, on, name, Page::Feed(name, id))));
         } else {
             rows.extend([(icon::BOOKMARK, icon::BOOKMARK_FILL, "Watch later", Page::Saved), (icon::HISTORY, icon::HISTORY, "History", Page::History)]);
         }
         for (off, on, label, target) in rows {
-            let here = page == target;
+            let here = page == target || (target == Page::Shorts && matches!(page, Page::Short(_)));
             let row = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 44.0));
             if rail_item(ui, &g, row, label, here, open, |ui, c, ink| paint_icon(ui, if here { on } else { off }, c, 22.0, ink)).clicked() {
                 self.go(target);
@@ -963,7 +1027,7 @@ impl App {
                 let here = matches!(&page, Page::Channel { id, .. } if *id == v.channel_id);
                 let resp = ui.push_id(&v.channel_id, |ui| rail_item(ui, &g, row, &v.channel, here, open, |ui, c, _| avatar(ui, &v.avatar, &v.channel, c, 30.0))).inner;
                 self.pin_menu(&resp, v);
-                if open {
+                if open == 1.0 {
                     // Over the row, so it takes the click there.
                     let r = Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(36.0, 36.0));
                     let off = named(ui.interact(r, ui.scope_id().with(("unpin", &v.channel_id)), Sense::click()), "Unpin from sidebar");
@@ -1136,6 +1200,8 @@ impl App {
 impl eframe::App for App {
     /// A mouse's wheel glides. Shorts count its turns, Ctrl zooms, and motion may be turned off.
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        self.voice_esc(input);
         if !matches!(self.pages.last(), Some(Page::Short(_))) && ctx.global_style().scroll_animation.duration.max > 0.0 && self.glide.step(input) {
             ctx.request_repaint();
         }
@@ -1145,12 +1211,16 @@ impl eframe::App for App {
     fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
         self.pump();
         self.follow_playback();
+        #[cfg(windows)]
+        self.mind_voice();
+        let ended = matches!(&self.player, Some(Ok(p)) if p.ended());
+        self.count_down(ended, Instant::now());
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // mpv starts with the first video looked at, held, or opened.
-        let wants_player = self.hover.is_some() || self.upcoming.is_some() || matches!(self.page(), Page::Watch(_) | Page::Short(_) | Page::Settings);
+        let wants_player = self.hover.is_some() || self.upcoming.is_some() || matches!(self.page(), Page::Watch(_) | Page::Shorts | Page::Short(_) | Page::Settings);
         if self.player.is_none() && wants_player {
             self.player = Some(mpv::Player::new(&ctx));
             self.apply_audio();
@@ -1161,6 +1231,8 @@ impl eframe::App for App {
             p.attach(gl, frame);
         }
         self.show_icon(&ctx, frame);
+        #[cfg(windows)]
+        self.place_embed(&ctx, frame);
         self.note_window(&ctx);
         self.sound_panel(&ctx);
         self.keys(&ctx);
@@ -1187,13 +1259,23 @@ impl eframe::App for App {
         let cinema = self.settings.cinema && watching;
         // Theater view is plain: its band is black.
         self.light(ui, &g, win, watching && !cinema);
+        #[cfg(windows)]
+        self.colour_title_bar(&ctx, frame, &g);
         let backdrop = std::mem::take(&mut self.backdrop);
+        self.search_glow.frame(ui, self.settings.search_glow);
+        // Over a page's cards, but under a video and its controls.
+        let video = matches!(page, Page::Watch(_) | Page::Short(_));
+        if video {
+            self.search_glow.edges(ui.painter(), win);
+        }
 
         let mut area = win.shrink(GAP);
+        let opened = ctx.animate_bool_with_time_and_easing(egui::Id::unique("rail-open"), self.settings.rail_open, if glass::tune().still { 0.0 } else { 0.32 }, egui::emath::easing::cubic_out);
         if !cinema {
-            let open = self.settings.rail_open && !watching;
-            let (rail, rest) = area.split_left_right_at_x(area.left() + if open { 200.0 } else { 44.0 });
-            bare(ui, rail, |ui| self.rail(ui, open));
+            // A small window has no room for the names beside a Short.
+            let open = if watching || (win.width() < 1000.0 && matches!(page, Page::Short(_))) { 0.0 } else { opened };
+            let (rail, rest) = area.split_left_right_at_x(area.left() + egui::lerp(44.0..=RAIL_W, open));
+            bare(ui, "rail", rail, |ui| self.rail(ui, open));
             area = rest.with_min_x(rest.left() + GAP);
         }
         let mut side = None;
@@ -1213,7 +1295,7 @@ impl eframe::App for App {
             self.backdrop = backdrop;
             return;
         }
-        bare(ui, area, |ui| match &page {
+        bare(ui, "page", area, |ui| match &page {
             Page::Home => self.home(ui),
             Page::Search(q) => self.search_page(ui, q),
             Page::Playlist { title, .. } => self.playlist_page(ui, title),
@@ -1225,6 +1307,7 @@ impl eframe::App for App {
                 });
             }),
             Page::Watch(v) => self.watch_page(ui, v, side.is_some(), &backdrop),
+            Page::Shorts => self.shorts_wait(ui),
             Page::Short(v) => self.short_page(ui, v, &backdrop),
             Page::Channel { name, .. } => self.channel_page(ui, name),
             Page::Saved => self.library(ui, true),
@@ -1235,8 +1318,11 @@ impl eframe::App for App {
             backdrop.fade_top(ui.painter(), area);
         }
         if let (Some(rect), Page::Watch(v)) = (side, &page) {
-            bare(ui, rect, |ui| self.side_panel(ui, v));
+            bare(ui, "side", rect, |ui| self.side_panel(ui, v));
             backdrop.fade_top(ui.painter(), rect.with_min_y(rect.top() + watch::TABS_H));
+        }
+        if !video {
+            self.search_glow.edges(ui.painter(), win);
         }
         self.backdrop = backdrop;
         if !watching && !matches!(page, Page::Short(_)) {
@@ -1267,14 +1353,14 @@ fn pad<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Draws `add` in `rect`, and nothing outside it.
-fn bare(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui)) {
-    let mut child = ui.new_child(UiBuilder::new().id_salt(("bare", rect.min.x as i32)).max_rect(rect));
+fn bare(ui: &mut Ui, id: &str, rect: Rect, add: impl FnOnce(&mut Ui)) {
+    let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     add(&mut child);
 }
 
-/// A row of the rail: what `mark` draws, and the label when the rail is `open`.
-fn rail_item(ui: &mut Ui, g: &Glass, rect: Rect, label: &str, on: bool, open: bool, mark: impl FnOnce(&Ui, egui::Pos2, Color32)) -> egui::Response {
+/// A row of the rail: what `mark` draws, and the label as far as the rail is `open`.
+fn rail_item(ui: &mut Ui, g: &Glass, rect: Rect, label: &str, on: bool, open: f32, mark: impl FnOnce(&Ui, egui::Pos2, Color32)) -> egui::Response {
     let resp = named(ui.interact(rect, ui.scope_id().with(("rail", label)), Sense::click()), label);
     if on {
         ui.painter().rect_filled(rect, 22.0, g.hov);
@@ -1282,13 +1368,16 @@ fn rail_item(ui: &mut Ui, g: &Glass, rect: Rect, label: &str, on: bool, open: bo
     g.state(ui.painter(), rect, 22.0, g.text, &resp);
     let ink = if on || resp.hovered() { g.text } else { g.weak };
     mark(ui, pos2(rect.left() + 22.0, rect.center().y), ink);
-    if !open {
+    if open == 0.0 {
         return resp.on_hover_text(label);
     }
+    // The names come in from the left, one after another down the rail.
+    let t = (open * 1.6 - (rect.top() / 1200.0).min(0.6)).clamp(0.0, 1.0);
     let mut job = LayoutJob::simple_singleline(label.to_owned(), glass::semibold(14.0), ink);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 90.0);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(RAIL_W - 90.0);
     let galley = ui.painter().layout_job(job);
-    ui.painter().galley(pos2(rect.left() + 50.0, rect.center().y - galley.size().y / 2.0), galley, ink);
+    let at = pos2(rect.left() + 50.0 - 14.0 * (1.0 - t), rect.center().y - galley.size().y / 2.0);
+    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).add(egui::epaint::TextShape::new(at, galley, ink).with_opacity_factor(t));
     resp
 }
 
@@ -1405,7 +1494,7 @@ fn thumb(ui: &mut Ui, v: &Video, rect: Rect, radius: u8) {
     if v.pic.is_empty() {
         browse::picture(ui, &v.thumb(), THUMB_UV, rect, radius);
     } else {
-        browse::picture(ui, &v.pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), rect, radius);
+        browse::picture(ui, &v.pic, shorts::cover(ui, &v.pic, rect), rect, radius);
     }
     if !v.length.is_empty() {
         let galley = ui.painter().layout_no_wrap(v.length.clone(), glass::semibold(12.0), Color32::WHITE);
@@ -1432,7 +1521,9 @@ fn pick_caption<'a>(s: &'a Streams, name: &str) -> Option<&'a yt::Caption> {
 
 /// `v` with the title, channel and avatar the watch page knows.
 fn filled(v: &Video, w: &Watch) -> Video {
-    Video { title: w.title.clone(), channel: w.channel.clone(), channel_id: w.channel_id.clone(), avatar: w.avatar.clone(), ..v.clone() }
+    // It names no one channel for a video that several share.
+    let (channel, channel_id) = if w.channel.is_empty() { (&v.channel, &v.channel_id) } else { (&w.channel, &w.channel_id) };
+    Video { title: w.title.clone(), channel: channel.clone(), channel_id: channel_id.clone(), avatar: w.avatar.clone(), ..v.clone() }
 }
 
 /// The video's picture, a few pixels' worth.

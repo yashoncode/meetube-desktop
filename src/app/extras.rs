@@ -28,7 +28,7 @@ pub(super) struct Normal {
     maximized: bool,
 }
 
-const KEYS: [(&str, &str); 17] = [
+const KEYS: [(&str, &str); 18] = [
     ("K or Space", "Play, pause"),
     ("← →", "Back, on 5 seconds"),
     ("J L", "Back, on 10 seconds"),
@@ -45,6 +45,7 @@ const KEYS: [(&str, &str); 17] = [
     ("P", "Picture in picture"),
     ("Shift+N", "Next video"),
     ("Shift+P", "Previous video"),
+    ("Enter Esc", "Up next: play it now, cancel"),
     ("?", "This list"),
 ];
 

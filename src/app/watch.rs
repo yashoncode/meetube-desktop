@@ -5,6 +5,8 @@ use super::player::hms;
 use super::*;
 use crate::yt_watch::{ChatMessage, ChatPage, Comment, CommentsPage, Go, Line, Rich};
 
+mod comments;
+
 /// The side panel's width, and the narrowest window that has one.
 pub(super) const SIDE_W: f32 = 344.0;
 pub(super) const SIDE_FROM: f32 = 1100.0;
@@ -58,6 +60,8 @@ pub(super) struct Panel {
     copied: Option<f64>,
     /// The page goes back to the video.
     to_top: bool,
+    /// What the wide comments have besides: filters, and what is being written.
+    wide: comments::Wide,
 }
 
 /// What came in for it.
@@ -66,9 +70,31 @@ pub(super) enum Got {
     Comments { parent: Option<String>, newest: bool, token: String, page: anyhow::Result<CommentsPage> },
     Transcript(anyhow::Result<Vec<Line>>),
     Chat(anyhow::Result<ChatPage>),
+    /// The comment was liked or disliked, or wasn't.
+    Rated(comments::Rated),
+    /// A comment or a reply was written, or wasn't.
+    Written(comments::Written),
 }
 
 impl Panel {
+    /// How many comments there are, once known.
+    pub(super) fn count(&self) -> &str {
+        &self.count
+    }
+
+    /// Share, which copies the link and says so for a moment.
+    pub(super) fn copy_link(&mut self, share: &egui::Response, url: String) {
+        let now = share.ctx.input(|i| i.time);
+        if share.clicked() {
+            share.ctx.copy_text(url);
+            self.copied = Some(now);
+        }
+        if self.copied.is_some_and(|at| now - at < 1.5) {
+            share.show_tooltip_text("Link copied");
+            share.ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
     pub(super) fn take(&mut self, got: Got) {
         match got {
             // The other sort was picked meanwhile.
@@ -83,10 +109,12 @@ impl Panel {
                 }
                 match page {
                     Ok(p) => {
-                        t.items.extend(p.items);
+                        // One just written may come again.
+                        let new: Vec<_> = p.items.into_iter().filter(|c| t.items.iter().all(|x| x.id != c.id)).collect();
+                        t.items.extend(new);
                         t.cont = p.cont;
                         if p.sorts[0].is_some() {
-                            (self.sorts, self.count) = (p.sorts, p.count);
+                            (self.sorts, self.count, self.wide.create) = (p.sorts, p.count, p.create);
                         }
                     }
                     Err(e) => (t.cont, t.error) = (Some(token), Some(format!("{e:#}"))),
@@ -107,6 +135,8 @@ impl Panel {
                     Err(e) => self.chat_error = Some(format!("{e:#}")),
                 }
             }
+            Got::Rated(r) => self.rated(r),
+            Got::Written(w) => self.written(w),
         }
     }
 }
@@ -120,6 +150,14 @@ enum Act {
     Replies(String),
     /// The next comments, or replies to one.
     Load(Option<String>),
+    /// Likes the comment, or dislikes it.
+    Rate(String, bool),
+    /// Opens a box to write in, by what it answers (`comments::NEW`: the video), with a start.
+    Write(String, String),
+    /// Closes it.
+    Unwrite(String),
+    /// Sends what is in it.
+    Send(String),
 }
 
 /// The tallest the video gets: the top row stays above it and the title in sight below.
@@ -175,11 +213,15 @@ impl App {
     /// The page's own scroll, back at the video when a time in a text was clicked. Before anything
     /// is drawn, what was loaded for another video is let go.
     fn scroller(&mut self, id: (&str, &String)) -> egui::ScrollArea {
-        if self.panel.id != *id.1 {
-            self.panel = Panel { id: id.1.clone(), ..Default::default() };
-        }
+        self.panel_for(id.1);
         let area = egui::ScrollArea::vertical().id_salt(id).auto_shrink(false);
         if std::mem::take(&mut self.panel.to_top) { area.vertical_scroll_offset(0.0) } else { area }
+    }
+
+    pub(super) fn panel_for(&mut self, id: &str) {
+        if self.panel.id != id {
+            self.panel = Panel { id: id.to_owned(), ..Default::default() };
+        }
     }
 
     /// Theater view: the player is a black band the full width, the video in its middle; the rest
@@ -196,6 +238,8 @@ impl App {
             centred(ui, col, |ui| {
                 if col < 960.0 {
                     self.details(ui, video);
+                    ui.add_space(24.0);
+                    self.wide_comments(ui, video, false);
                     ui.add_space(16.0);
                     self.tabs(ui, video);
                     return;
@@ -207,7 +251,13 @@ impl App {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.x = GAP;
                             ui.set_width(w);
-                            if right { self.tabs(ui, video) } else { self.details(ui, video) }
+                            if right {
+                                self.tabs(ui, video);
+                            } else {
+                                self.details(ui, video);
+                                ui.add_space(24.0);
+                                self.wide_comments(ui, video, true);
+                            }
                         });
                         if !right {
                             ui.add_space(gap);
@@ -243,7 +293,8 @@ impl App {
         let w = self.watches.get(&video.id).and_then(|w| w.as_ref().ok());
         let live = w.is_some_and(|w| w.extra.chat.is_some());
         let mut tabs = vec![(UP_NEXT, "Up next")];
-        if w.is_some_and(|w| w.comments.is_some()) {
+        // In theater view they stand under the description.
+        if !self.settings.cinema && w.is_some_and(|w| w.comments.is_some()) {
             tabs.push((COMMENTS, "Comments"));
         }
         if live {
@@ -383,11 +434,8 @@ impl App {
             let url = format!("https://www.youtube.com/watch?v={}", video.id);
             let now = ui.input(|i| i.time);
             let share = g.icon_button(ui, icon::SHARE, 44.0, true, "Copy link");
-            let mut copy = share.clicked().then(|| url.clone());
-            if self.panel.copied.is_some_and(|at| now - at < 1.5) {
-                share.show_tooltip_text("Link copied");
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
-            }
+            self.panel.copy_link(&share, url.clone());
+            let mut copy = None;
             let saved = self.saved().iter().any(|s| s.id == video.id);
             if g.icon_button(ui, if saved { icon::BOOKMARK_FILL } else { icon::BOOKMARK }, 44.0, true, if saved { "Take it off Watch later" } else { "Watch later" }).clicked() {
                 self.toggle_saved(&full);
@@ -507,15 +555,22 @@ impl App {
         });
     }
 
-    fn comments_view(&mut self, ui: &mut Ui, video: &Video) {
-        let g = Glass::of(ui);
+    /// The first page of them, once.
+    fn first_comments(&mut self, video: &Video) {
         let Some(Ok(w)) = self.watches.get(&video.id) else { return };
-        // The first page is asked for when this is first seen.
         let first = &mut self.panel.comments;
         if first.items.is_empty() && first.cont.is_none() && !first.loading && self.panel.sorts[0].is_none() {
             first.cont = w.comments.clone();
             self.load_comments(None);
         }
+    }
+
+    pub(super) fn comments_view(&mut self, ui: &mut Ui, video: &Video) {
+        let g = Glass::of(ui);
+        if !matches!(self.watches.get(&video.id), Some(Ok(_))) {
+            return;
+        }
+        self.first_comments(video);
         let mut sort = None;
         ui.horizontal(|ui| {
             ui.set_min_height(36.0);
@@ -552,13 +607,21 @@ impl App {
             ui.weak("No comments yet.");
         }
         if let Some(newest) = sort {
-            let p = &mut self.panel;
-            p.newest = newest;
-            p.comments = Thread { cont: p.sorts[usize::from(newest)].clone(), ..Default::default() };
-            p.replies.clear();
-            p.replies_open.clear();
-            return self.load_comments(None);
+            return self.sort_comments(newest);
         }
+        self.comment_acts(acts);
+    }
+
+    fn sort_comments(&mut self, newest: bool) {
+        let p = &mut self.panel;
+        p.newest = newest;
+        p.comments = Thread { cont: p.sorts[usize::from(newest)].clone(), ..Default::default() };
+        p.replies.clear();
+        p.replies_open.clear();
+        self.load_comments(None);
+    }
+
+    fn comment_acts(&mut self, acts: Vec<Act>) {
         for act in acts {
             match act {
                 Act::Go(go) => self.follow(go),
@@ -572,6 +635,10 @@ impl App {
                         self.load_comments(Some(id));
                     }
                 }
+                Act::Rate(id, up) => self.rate_comment(&id, up),
+                Act::Write(id, start) => self.write(id, start),
+                Act::Unwrite(id) => drop(self.panel.wide.drafts.remove(&id)),
+                Act::Send(id) => self.send_comment(&id),
             }
         }
     }
@@ -780,7 +847,7 @@ fn dot(ui: &mut Ui, size: f32) -> egui::Pos2 {
     rect.center()
 }
 
-fn comment_bones(ui: &mut Ui, size: f32) {
+pub(super) fn comment_bones(ui: &mut Ui, size: f32) {
     ui.horizontal_top(|ui| {
         dot(ui, size);
         ui.vertical(|ui| {
@@ -793,7 +860,7 @@ fn comment_bones(ui: &mut Ui, size: f32) {
 }
 
 /// What went wrong, and whether Try again was clicked.
-fn failed(ui: &mut Ui, e: &str) -> bool {
+pub(super) fn failed(ui: &mut Ui, e: &str) -> bool {
     ui.label(RichText::new(e).color(Glass::of(ui).weak));
     Glass::of(ui).tonal(ui, None, "Try again").clicked()
 }
@@ -835,7 +902,7 @@ fn choice(ui: &mut Ui, label: &str, on: bool) -> egui::Response {
     named(resp, label)
 }
 
-fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, w: f32) -> Arc<egui::Galley> {
+pub(super) fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, w: f32) -> Arc<egui::Galley> {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(w.max(0.0));
     ui.painter().layout_job(job)

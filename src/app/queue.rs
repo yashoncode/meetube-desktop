@@ -45,14 +45,23 @@ impl App {
     }
 
     pub(super) fn next_video(&mut self) {
+        self.countdown = None;
+        if matches!(self.pages.last(), Some(Page::Short(_))) {
+            return self.short_step(1);
+        }
         if let Some(next) = self.after().cloned() {
             self.queue.pop_front();
             self.go_on(next);
+            // `pump` starts it, and minimised nothing else would wake it.
+            self.ctx.request_repaint();
         }
     }
 
     /// Back to the video before; Next then returns to this one.
     pub(super) fn prev_video(&mut self) {
+        if matches!(self.pages.last(), Some(Page::Short(_))) {
+            return self.short_step(-1);
+        }
         if let (Some(Page::Watch(v)), Some(now)) = (self.pages.last(), &self.now)
             && v.id != now.video.id
             && matches!(self.streams.get(&v.id), Some((_, Err(_))))

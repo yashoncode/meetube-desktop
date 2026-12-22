@@ -10,9 +10,12 @@ mod session;
 #[cfg(windows)]
 mod signin;
 mod sound;
+#[cfg(windows)]
+mod voice;
 mod yt;
 mod yt_browse;
 mod yt_player;
+mod yt_shorts;
 mod yt_watch;
 
 use std::path::{Path, PathBuf};
