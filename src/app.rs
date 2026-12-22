@@ -1254,13 +1254,22 @@ impl eframe::App for App {
         }
         if self.fullscreen {
             ui.painter().rect_filled(win, 0.0, Color32::BLACK);
-            self.player_view(ui, win);
+            match &page {
+                Page::Short(v) => {
+                    if self.settings.ambient {
+                        // On black in either theme, as full screen is.
+                        self.light(ui, &Glass { base: Color32::BLACK, ..glass::of(true) }, win, true);
+                    }
+                    self.short_video(ui, v, win, win, None);
+                }
+                _ => self.player_view(ui, win),
+            }
             return;
         }
         let watching = matches!(page, Page::Watch(_));
         let cinema = self.settings.cinema && watching;
         // Theater view is plain: its band is black.
-        self.light(ui, &g, win, watching && !cinema);
+        self.light(ui, &g, win, (watching && !cinema) || matches!(page, Page::Short(_)));
         #[cfg(windows)]
         self.colour_title_bar(&ctx, frame, &g);
         let backdrop = std::mem::take(&mut self.backdrop);

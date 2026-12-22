@@ -1,7 +1,7 @@
 //! Thumbnails and avatars: over the app's own connections, kept on disk between runs, decoded off
 //! the UI thread. egui_extras' loader opens a new connection for every picture and forgets them all.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -23,6 +23,8 @@ const SOFT: &str = "soft:";
 
 /// How many pictures in sight are on their way: those further down wait, not to share the line.
 static WANTED: AtomicUsize = AtomicUsize::new(0);
+/// The addresses with no picture: YouTube takes a video's down when it is deleted or made private.
+static GONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 /// While [`ahead`] asks.
 static AHEAD: AtomicBool = AtomicBool::new(false);
 
@@ -145,6 +147,9 @@ async fn job(http: reqwest::Client, dir: Option<PathBuf>, kept: Kept, url: Strin
             Err(e) => {
                 let gone = e.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status).is_some_and(|s| matches!(s.as_u16(), 404 | 410));
                 log::debug!("{url}: {e:#}");
+                if gone {
+                    GONE.lock().unwrap().insert(url.clone());
+                }
                 let again = Instant::now() + Duration::from_secs(2 << tries.min(5)).min(Duration::from_secs(60));
                 kept.insert(url, Entry::Failed((!gone).then_some(again), tries + 1));
             }
@@ -229,6 +234,11 @@ pub fn sized(url: &str, px: f32) -> String {
     // Few steps, so one size serves many places.
     let step = [48, 88, 176, 360, 720, 1138, 1707].into_iter().find(|s| *s as f32 >= px).unwrap_or(2560);
     format!("{head}{step}{}", tail.trim_start_matches(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether `url` was asked for and isn't there. Not when it only failed to load.
+pub fn missing(url: &str) -> bool {
+    GONE.lock().unwrap().contains(url)
 }
 
 /// `url`'s soft copy, once there is one.

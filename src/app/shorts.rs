@@ -7,7 +7,7 @@ use crate::yt_browse::Shelf;
 use crate::yt_shorts::still;
 
 /// How long one takes to make way for the next.
-const SLIDE: f64 = 0.2;
+const SLIDE: f64 = 0.42;
 /// More are asked for when fewer than this follow.
 const AHEAD: usize = 5;
 /// Answers in a row with nothing new before the feed counts as over.
@@ -33,8 +33,36 @@ pub(super) struct Feed {
     /// Where the comments are: the wheel scrolls them there.
     panel: Option<Rect>,
     pointer: Option<egui::Pos2>,
-    /// The Short left, the way to the next (1: down) and when.
-    slide: Option<(String, f32, f64)>,
+    slide: Option<Slide>,
+}
+
+/// From one Short to the next.
+struct Slide {
+    from: String,
+    /// The one left before, still in sight when the last slide was cut short.
+    before: Option<String>,
+    /// The way: 1 is down.
+    by: f32,
+    at: f64,
+    /// Where it begins: 0 is at `from`, 1 at the next.
+    start: f32,
+}
+
+impl Slide {
+    /// How far it is, as a spring from rest goes.
+    fn place(&self, now: f64) -> f32 {
+        let t = ((now - self.at) / SLIDE).clamp(0.0, 1.0) as f32;
+        let gone = if t < 1.0 { 1.0 - (1.0 + 9.0 * t) * (-9.0 * t).exp() } else { 1.0 };
+        self.start + (1.0 - self.start) * gone
+    }
+
+    /// Goes on from where `last`, if it was cut short, had got to.
+    fn after(last: Option<Slide>, from: String, by: f32, now: f64) -> Self {
+        let Some((left, l)) = last.map(|l| (1.0 - l.place(now), l)).filter(|l| l.0 > 0.0) else {
+            return Self { from, before: None, by, at: now, start: 0.0 };
+        };
+        if l.by == by { Self { from, before: Some(l.from), by, at: now, start: -left.min(1.0) } } else { Self { from, before: None, by, at: now, start: left.min(1.0) } }
+    }
 }
 
 impl Feed {
@@ -185,8 +213,8 @@ impl App {
         if let Some(p) = past {
             self.ctx.forget_image(&p);
         }
-        if !glass::tune().still && !self.fullscreen && !self.pip {
-            self.feed.slide = Some((from, by as f32, self.ctx.input(|i| i.time)));
+        if !glass::tune().still && !self.pip {
+            self.feed.slide = Some(Slide::after(self.feed.slide.take(), from, by as f32, self.ctx.input(|i| i.time)));
         }
         self.pages.pop();
         self.pages.push(Page::Short(to));
@@ -195,7 +223,7 @@ impl App {
 
     /// One Short is making way for the next, which waits to play.
     pub(super) fn sliding(&self) -> bool {
-        self.feed.slide.as_ref().is_some_and(|s| self.ctx.input(|i| i.time) - s.2 < SLIDE)
+        self.feed.slide.as_ref().is_some_and(|s| self.ctx.input(|i| i.time) - s.at < SLIDE)
     }
 
     /// The arrow keys and the wheel move between Shorts.
@@ -257,16 +285,10 @@ impl App {
             right
         });
         let rect = video_in(stage);
-        self.short_video(ui, v, area.with_max_x(stage.right()), rect, backdrop);
+        self.short_video(ui, v, area.with_max_x(stage.right()), rect, Some(backdrop));
 
         let (reel, feed) = self.reel(&v.id);
         let at = reel.iter().position(|s| s.id == v.id);
-        // The pictures of its neighbours are there before they are.
-        for i in at.into_iter().flat_map(|i| [i.checked_sub(1), Some(i + 1)]).flatten() {
-            if let Some(n) = reel.get(i) {
-                let _ = egui::Image::new(still(&n.id)).load_for_size(ui.ctx(), rect.size());
-            }
-        }
         let ends = [at.is_some_and(|i| i > 0), feed || at.is_none_or(|i| i + 1 < reel.len())];
         let column = Rect::from_min_max(pos2(rect.right() + 12.0, rect.top()), pos2(rect.right() + 12.0 + COLUMN, rect.bottom()));
         // At the right end, or over the actions where that is too near.
@@ -293,33 +315,44 @@ impl App {
         }
     }
 
-    /// The video, or the last one going and this one coming.
-    fn short_video(&mut self, ui: &mut Ui, v: &Video, clip: Rect, rect: Rect, backdrop: &glass::Backdrop) {
+    /// The video, or the last one going and this one coming. `backdrop` rounds it, but not in full screen.
+    pub(super) fn short_video(&mut self, ui: &mut Ui, v: &Video, clip: Rect, rect: Rect, backdrop: Option<&glass::Backdrop>) {
+        // The pictures of its neighbours are there before they are.
+        let reel = self.reel(&v.id).0;
+        for i in reel.iter().position(|s| s.id == v.id).into_iter().flat_map(|i| [i.checked_sub(1), Some(i + 1)]).flatten() {
+            if let Some(n) = reel.get(i) {
+                _ = size_of(ui, &still(&n.id));
+            }
+        }
         if !self.sliding() {
             if self.feed.slide.take().is_some() {
                 // It may play now.
                 ui.ctx().request_repaint();
             }
+            let rect = if backdrop.is_none() && self.settings.ambient { shape(ui, &v.id, rect) } else { rect };
             self.player_view(ui, rect);
-            backdrop.round(ui.painter(), rect);
+            if let Some(b) = backdrop {
+                b.round(ui.painter(), rect);
+            }
             return;
         }
-        let Some((from, by, at)) = &self.feed.slide else { return };
-        let t = 1.0 - (1.0 - ((ui.input(|i| i.time) - at) / SLIDE) as f32).powi(3);
+        let Some(s) = &self.feed.slide else { return };
         let mut child = ui.new_child(UiBuilder::new().max_rect(clip));
         child.set_clip_rect(clip.intersect(ui.clip_rect()));
-        let far = rect.height() + 16.0;
-        let (old, new) = (rect.translate(vec2(0.0, -by * far * t)), rect.translate(vec2(0.0, by * far * (1.0 - t))));
-        child.painter().rect_filled(old, 0.0, Color32::BLACK);
-        match &mut self.player {
-            // Its last moment; mpv keeps it until the next one is loaded.
-            Some(Ok(p)) if self.now.as_ref().is_some_and(|n| n.video.id == *from) => drop(player::picture(&child, p, self.gl.as_deref(), old, 0.into())),
-            _ => paint_still(&child, from, old),
-        }
-        child.painter().rect_filled(new, 0.0, Color32::BLACK);
-        paint_still(&child, &v.id, new);
-        for r in [old, new] {
-            backdrop.round(child.painter(), r);
+        let (far, place) = (rect.height() + 16.0, s.place(ui.input(|i| i.time)));
+        for (id, n) in [(s.before.as_ref(), -1.0), (Some(&s.from), 0.0), (Some(&v.id), 1.0)] {
+            let Some(id) = id else { continue };
+            let r = if backdrop.is_none() && self.settings.ambient { shape(ui, id, rect) } else { rect };
+            let r = r.translate(vec2(0.0, s.by * far * (n - place)));
+            child.painter().rect_filled(r, 0.0, Color32::BLACK);
+            match &mut self.player {
+                // Its last moment; mpv keeps it until the next one is loaded.
+                Some(Ok(p)) if self.now.as_ref().is_some_and(|n| n.video.id == *id) => drop(player::picture(&child, p, self.gl.as_deref(), r, 0.into())),
+                _ => paint_still(&child, id, r),
+            }
+            if let Some(b) = backdrop {
+                b.round(child.painter(), r);
+            }
         }
         ui.ctx().request_repaint();
     }
@@ -467,6 +500,12 @@ pub(super) fn paint_still(ui: &Ui, id: &str, rect: Rect) {
     }
 }
 
+/// The most of `rect` a Short takes in its own shape: the rest is for its light.
+fn shape(ui: &Ui, id: &str, rect: Rect) -> Rect {
+    let s = size_of(ui, &still(id)).unwrap_or(vec2(9.0, 16.0));
+    Rect::from_center_size(rect.center(), s * (rect.width() / s.x).min(rect.height() / s.y))
+}
+
 /// The part of `url`'s picture that fills `rect` without being stretched.
 pub(super) fn cover(ui: &Ui, url: &str, rect: Rect) -> Rect {
     let s = size_of(ui, url).unwrap_or(rect.size());
@@ -509,6 +548,21 @@ mod tests {
             app.got_shorts(app.feed.key, Ok(page(&["a"])));
         }
         assert!(app.feed.stopped() && !app.feed.loading);
+    }
+
+    #[test]
+    fn a_slide_cut_short_goes_on_from_where_it_was() {
+        let s = Slide::after(None, "a".into(), 1.0, 0.0);
+        assert!(s.place(0.0) == 0.0 && s.place(0.01) < 0.05 && s.place(SLIDE * 0.99) > 0.99 && s.place(SLIDE) == 1.0);
+        let at = s.place(0.1);
+        // On down: `b` is as far off as it was, and `a` still there.
+        let on = Slide::after(Some(s), "b".into(), 1.0, 0.1);
+        assert!((on.place(0.1) - (at - 1.0)).abs() < 1e-5 && on.before.as_deref() == Some("a"));
+        // Back up: what is left of the way down is already behind.
+        let back = Slide::after(Some(Slide::after(None, "a".into(), 1.0, 0.0)), "b".into(), -1.0, 0.1);
+        assert!((back.place(0.1) - (1.0 - at)).abs() < 1e-5 && back.before.is_none());
+        // Over: nothing to go on from.
+        assert_eq!(Slide::after(Some(back), "a".into(), 1.0, 9.0).start, 0.0);
     }
 
     #[test]

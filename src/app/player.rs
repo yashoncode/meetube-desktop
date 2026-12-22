@@ -89,7 +89,8 @@ impl App {
         self.video_rect = rect;
         let now = ui.input(|i| i.time);
         // Not `resp.contains_pointer()`: that is false over the controls.
-        let over = ui.rect_contains_pointer(rect);
+        // Beside it too in full screen, where a Short leaves room.
+        let over = ui.rect_contains_pointer(if self.fullscreen { ui.max_rect() } else { rect });
         // Nor `is_moving()`, which misses a slow or short move.
         if over {
             self.pointer_moved = self.pointer_moved.max(now - ui.input(|i| i.pointer.time_since_last_movement()) as f64);
@@ -317,7 +318,7 @@ impl App {
                 });
             }
             // Neither has a page around the video to light.
-            if !self.settings.cinema && !self.fullscreen {
+            if is_short || !(self.settings.cinema || self.fullscreen) {
                 ui.checkbox(&mut self.settings.ambient, "Ambient mode");
             }
             ui.menu_button(format!("Speed    {}x", self.settings.speed), |ui| {

@@ -329,13 +329,15 @@ impl App {
                 });
                 ui.add_space(20.0);
                 if app.chip == FOR_YOU {
-                    let lately = &app.history[..app.history.len().min(12)];
+                    let ppp = ui.ctx().pixels_per_point();
+                    // Without the ones YouTube has no picture of any more: they don't play either.
+                    let lately: Vec<_> = app.history.iter().filter(|v| !covers::missing(&v.thumb_at(row_pic(LATELY_H).x * ppp).0)).take(12).collect();
                     let w = columns(ui.available_width(), glass::tune().card).1;
                     strip(ui, &g, "lately", "Watched lately", false, lately.len().div_ceil(2), w, 136.0, |ui, i| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 8.0;
                             for v in lately.iter().skip(2 * i).take(2) {
-                                row(ui, &g, v, w, 64.0, None, app.saved(), hits);
+                                row(ui, &g, v, w, LATELY_H, None, app.saved(), hits);
                             }
                         });
                     });
@@ -855,10 +857,18 @@ fn card_height(items: &[Video], w: f32) -> f32 {
     picture_height(tall(items), w) + CARD_TEXT
 }
 
+/// A row's height under Watched lately.
+const LATELY_H: f32 = 64.0;
+
+/// The picture's size in a row `h` high.
+fn row_pic(h: f32) -> Vec2 {
+    vec2((h - 10.0) * 16.0 / 9.0, h - 10.0)
+}
+
 /// A video in one line: its number, if it has one, picture, title and channel, and length.
 fn row(ui: &mut Ui, g: &Glass, v: &Video, w: f32, h: f32, n: Option<usize>, saved: &[Video], hits: &mut Hits) {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    let size = vec2((h - 10.0) * 16.0 / 9.0, h - 10.0);
+    let size = row_pic(h);
     let (url, uv) = v.thumb_at(size.x * ui.ctx().pixels_per_point());
     if !ui.is_rect_visible(rect) {
         covers::ahead(ui, &url, rect);
