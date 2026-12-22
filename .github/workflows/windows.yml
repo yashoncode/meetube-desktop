@@ -45,7 +45,8 @@ jobs:
             target/dist/SHA256SUMS.txt
           if-no-files-found: error
 
-  # Onto the tag's draft release, which the first of the systems to get here makes.
+  # Onto the tag's release, which the first of the systems to get here makes: a beta, out at once, before 1.0;
+  # after it a draft.
   release:
     if: github.ref_type == 'tag'
     needs: package
@@ -59,7 +60,12 @@ jobs:
           name: windows
           path: dist
       - run: |
-          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "MeeTube $GITHUB_REF_NAME"
+          case "$GITHUB_REF_NAME" in
+            v0.*) kind=--prerelease beta=" Beta" ;;
+            *) kind=--draft beta= ;;
+          esac
+          # Another system's may have made it a moment ago.
+          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" $kind --verify-tag --generate-notes --title "MeeTube Desktop ${GITHUB_REF_NAME#v}$beta" || sleep 5
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber
         env:
           GH_TOKEN: ${{ github.token }}

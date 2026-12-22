@@ -1,28 +1,124 @@
-# MeeTube Desktop
+<p align="center"><a href="https://github.com/yashoncode/meetube-desktop/releases"><img src="assets/icon.png" width="128" alt="MeeTube Desktop icon"></a></p>
 
-YouTube on your computer as a light native app, written in Rust. No ads, no browser inside.
+<h1 align="center">MeeTube Desktop</h1>
 
-MeeTube is not affiliated with, or endorsed by, YouTube or Google.
+<p align="center">YouTube on your computer, as a light native app. No ads.</p>
 
-## Features
+<p align="center"><a href="https://github.com/yashoncode/meetube-desktop/releases"><img src="https://img.shields.io/badge/Download-the%20beta-E50914?style=for-the-badge" height="44" alt="Download the beta"></a></p>
+
+<p align="center">
+<a href="https://github.com/yashoncode/meetube-desktop/releases"><img src="https://img.shields.io/badge/beta-0.1.5-8b5cf6?style=for-the-badge" height="22" alt="Beta 0.1.5"></a>
+<a href="#which-file-do-i-pick"><img src="https://img.shields.io/badge/Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-24292f?style=for-the-badge" height="22" alt="For Windows, Linux and macOS"></a>
+<a href="https://ko-fi.com/yashwynth"><img src="https://img.shields.io/badge/Ko--fi-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white" height="22" alt="Support on Ko-fi"></a>
+<a href="https://buymeacoffee.com/yashwynth"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=000000" height="22" alt="Buy me a coffee"></a>
+</p>
+
+<p align="center"><a href="https://github.com/yashoncode/meetube">Android phones</a> &nbsp;·&nbsp; <a href="https://github.com/yashoncode/meetube-tv">Android TV</a> &nbsp;·&nbsp; <a href="https://t.me/meetubecommunity">Telegram</a> &nbsp;·&nbsp; <a href="#every-feature">Every feature</a> &nbsp;·&nbsp; <a href="#support-meetube">Support</a></p>
+
+### Watch
+
+No ads, just the video. Up to 4K, decoded on your graphics card. Sponsors skipped, dislikes back, and it goes on where you left off.
+
+### Browse
+
+Rest the pointer on a card and it plays right there. Keep a video going in a corner, or in a small window on top of everything else.
+
+### Swipe
+
+Shorts in a tall player of their own, one after the other, and the glow follows the video.
+
+### Listen
+
+An equalizer, a profile for your headphones, volume boost and spatial sound. Audio only, when you don't need the picture.
+
+### Make it yours
+
+Light, dark or pure black. Any accent colour, or the one of the video playing. Pick the icon, the font and the size of the cards.
+
+<h3 id="which-file-do-i-pick">Which file do I pick?</h3>
+
+Everything is on the [releases page](https://github.com/yashoncode/meetube-desktop/releases).
+
+| Your computer | File |
+|:--|:--|
+| Windows 10 or 11, 64 bit | `MeeTube-…-windows-x64-setup.exe` |
+| The same, without installing | `MeeTube-…-windows-x64.zip` |
+| Linux, 64 bit (x86_64) | `MeeTube-…-linux-x86_64.tar.gz` |
+| Mac with Apple silicon, macOS 15 or later | `MeeTube-…-macos-arm64.dmg` |
+
+This is a beta. **Linux and macOS are new and little tried, and signing in works only on Windows for now.** Without signing in you can still search and watch, and your history and Watch later stay on your computer.
+
+<details>
+<summary><b>How to install it</b></summary>
+<br>
+
+**Windows**
+
+- The `setup.exe` installs for your user only and needs no admin.
+- The `zip` needs no installing: unpack it anywhere and run `meetube.exe`.
+- The files aren't signed, so Windows SmartScreen may ask first. `SHA256SUMS.txt` has their checksums.
+- Signing in needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11 has.
+
+**Linux**
+
+- Unpack the `tar.gz` and run `meetube`.
+- It needs the system's libmpv: `libmpv2` on Debian and Ubuntu.
+
+**macOS**
+
+- Open the `dmg` and drag MeeTube to Applications.
+- It isn't signed by Apple: after the first try to open it, allow it in System Settings > Privacy & Security.
+
+Playing video needs a graphics driver with OpenGL and Vulkan. The Linux and macOS files each have a `.sha256` beside them.
+
+The app doesn't announce betas. New ones are on the releases page and on [Telegram](https://t.me/meetubecommunity).
+
+</details>
+
+<h3 id="phone-and-tv">On your phone and TV too</h3>
+
+- **[MeeTube](https://github.com/yashoncode/meetube)**: YouTube and music in one app, for Android phones.
+- **[MeeTube TV](https://github.com/yashoncode/meetube-tv)**: made for the couch, for Android TV and Google TV.
+
+**Your phone can use this app as a TV.** Pick videos on the phone, and they play on the computer:
+
+1. On the PC: Settings > Phone > Link a phone. It shows a code.
+2. On the phone, in MeeTube: Settings > Link with TV code. Type the code.
+
+The YouTube app can do it too: Settings > Watch on TV > Enter TV code.
+
+<h3 id="meetube-tv"><a href="https://github.com/yashoncode/meetube-tv"><img src="https://raw.githubusercontent.com/yashoncode/meetube/HEAD/.github/assets/meetube/readme/tv.webp" width="100%" alt="Now on the big screen. MeeTube TV, for Android TV and Google TV. Same glass, made for the couch. Get MeeTube TV."></a></h3>
+
+<h3 id="community"><a href="https://t.me/meetubecommunity"><img src="https://raw.githubusercontent.com/yashoncode/meetube/HEAD/.github/assets/meetube/readme/community.webp" width="100%" alt="Come say hi. Help, ideas and new releases first. Join us on Telegram."></a></h3>
+
+<h3 id="every-feature">The details</h3>
+
+<details>
+<summary><b>Every feature</b></summary>
+<br>
 
 | | |
 |:--|:--|
 | Home | Watched lately, For you (what your recent videos suggest), and topic chips |
-| Search | Suggestions, recent searches, voice, filters; a pasted YouTube link opens its video, channel or playlist |
+| Search | Suggestions, recent searches, voice (on Windows), filters; a pasted YouTube link opens its video, channel or playlist |
 | Watch page | Up next, comments with replies, chapters, a transcript that follows the video, live chat to read |
 | Player | GPU decoding through libmpv: H.264, VP9 and AV1 up to 4K; chapters and previews on the seek bar, queue, speed, captions, loop, sleep timer, full screen, cinema mode; goes on where you left off |
 | Mini player | Keeps playing in a corner while you browse, or in a small window on top of the others |
 | Shorts, playlists, channels | Shorts in a standing player; playlists with Play all and Shuffle; every channel tab, and channels pinned to the sidebar |
+| Phone | Link MeeTube or YouTube on your phone with a code, send videos here and control them from there |
 | Sound | Equalizer, headphone correction, volume boost, stable volume, spatial sound, balance, pitch, audio tracks, audio only, output device |
 | Glow | The window takes the colours of the video under the pointer, and of the one playing |
 | Look | Light, dark, pure black or the system's theme; any accent, loading spinner, window icon, font, corners and card size |
-| Account | Your Home, subscriptions, likes, history and Watch later, once signed in; without, they stay on this computer |
+| Account (Windows) | Your Home, subscriptions, likes, history and Watch later, once signed in; without, they stay on this computer |
 | SponsorBlock | Skips sponsors, self promotion and subscribe reminders, marked on the seek bar |
 
-Sign in opens Google's own page in a separate window; the app never sees your password and keeps only the YouTube session, encrypted by Windows for your user.
+`meetube <link>` opens that video, on Windows in the window already open if there is one.
 
-## Keys
+</details>
+
+<details>
+<summary><b>Keyboard shortcuts</b></summary>
+<br>
 
 | | |
 |:--|:--|
@@ -42,68 +138,75 @@ Sign in opens Google's own page in a separate window; the app never sees your pa
 | ? | This list |
 | Mouse back button | Back |
 
-## Install
+</details>
 
-Windows 10 or 11, 64 bit. From the releases page, either
+<details>
+<summary><b>Privacy</b></summary>
+<br>
 
-- `MeeTube-…-setup.exe`, which installs for your user only and needs no admin, or
-- `MeeTube-…-x64.zip`: unpack it anywhere and run `meetube.exe`.
+There is no telemetry and no MeeTube server.
 
-The files aren't signed, so Windows SmartScreen may ask first; `SHA256SUMS.txt` has their
-checksums. Playing video needs a graphics driver with OpenGL and Vulkan. Signing in needs the
-WebView2 Runtime, which Windows 11 has.
+Sign in opens Google's own page in a separate window. The app never sees your password and keeps only the YouTube session, encrypted by Windows for your user.
 
-`meetube <link>` opens that video, in the window already open if there is one.
-
-There are no Linux or macOS downloads yet.
-
-## Privacy
-
-There is no telemetry and no MeeTube server. On your computer, in `%APPDATA%\meetube\data`:
+**On your computer**, in `%APPDATA%\meetube\data` (Linux: `~/.local/share/meetube`, macOS: `~/Library/Application Support/meetube`):
 
 - `app.ron`: settings, history and Watch later (`app.ron.bak`: the same, as of the last start).
-- `meetube.log` and `meetube.old.log`: errors and which videos played, for this run and the one
-  before. Links in it are cut to the site's name.
+- `session`: the YouTube session, once signed in.
+- `screen`: what linked phones find this app by, once you link one.
+- `meetube.log` and `meetube.old.log`: errors and which videos played, for this run and the one before. Links in it are cut to the site's name.
 
 Uninstalling leaves that folder; delete it to remove everything.
 
-What goes to others, who see your IP address as with any site:
+**What goes to others**, who see your IP address as with any site:
 
-- **YouTube (Google)**: searches, and the videos and channels you open. Holding the pointer on a
-  video loads it ahead, and For you asks about the last four videos in your history.
-- **Microsoft**: what you say in voice search. Windows does the recognition, and with its online speech
-  recognition the sound goes to Microsoft. It listens only from the microphone button until you stop
-  speaking or cancel. MeeTube never records or keeps the sound.
+- **YouTube (Google)**: searches, and the videos and channels you open. Holding the pointer on a video loads it ahead, and For you asks about the last four videos in your history. A linked phone reaches the app through YouTube's own service for TVs.
+- **Microsoft**: what you say in voice search. Windows does the recognition, and with its online speech recognition the sound goes to Microsoft. It listens only from the microphone button until you stop speaking or cancel. MeeTube never records or keeps the sound.
 - **SponsorBlock** (sponsor.ajay.app): the id of each video you play. Off with Settings, Skip sponsors.
-- **GitHub** (raw.githubusercontent.com): the list of headphones and the profile you pick, if you use Headphone correction.
 - **Return YouTube Dislike** (returnyoutubedislikeapi.com): the id of each video you play.
+- **GitHub**: the app asks for its newest version when it starts (api.github.com). The list of headphones and the profile you pick, if you use Headphone correction (raw.githubusercontent.com).
 
-## Build
+</details>
 
-Rust 1.95 or newer.
+<details>
+<summary><b>Build it yourself</b></summary>
+<br>
+
+Written in Rust, 1.95 or newer.
 
 ```
+git clone https://github.com/yashoncode/meetube-desktop
+cd meetube-desktop
 cargo test
 cargo run -r
 ```
 
-The player needs `libmpv-2.dll` next to `meetube.exe` (Linux: `libmpv.so.2` from the system). On
-Windows, `packaging/windows.ps1` gets a pinned one, builds everything and puts the zip in
-`target/dist`, with the installer too if Inno Setup 6 is there.
+The player needs `libmpv-2.dll` next to `meetube.exe` (Linux: `libmpv.so.2` from the system). On Windows, `packaging/windows.ps1` gets a pinned one, builds everything and puts the zip in `target/dist`, with the installer too if Inno Setup 6 is there.
 
 `MEETUBE_DATA=<file>` keeps the settings and history in another file, to try things out.
 
-To release, set the version in `Cargo.toml` and push the tag `v<version>`. GitHub then builds for
-Windows, Linux and macOS, each in a workflow of its own, and puts the downloads on a draft release. A build
-can also be started by hand, or made here with `packaging/windows.ps1 -Installer`, `packaging/linux.sh` or
-`packaging/macos.sh`. Once the draft is published, the app offers the new version to everyone who
-has an older one.
+To release, set the version in `Cargo.toml` and push the tag `v<version>`. GitHub then builds for Windows, Linux and macOS, each in a workflow of its own, and puts the downloads on the release: a beta before 1.0, out at once and not offered by the app; after it a draft. A build can also be started by hand, or made here with `packaging/windows.ps1 -Installer`, `packaging/linux.sh` or `packaging/macos.sh`. Once a draft is published, the app offers the new version to everyone who has an older one.
 
 What comes next is in [PLAN.md](PLAN.md).
 
-## License
+</details>
 
-Created by [Yashwanth](https://github.com/yashoncode).
+<details>
+<summary><b>The people behind it</b></summary>
+<br>
 
-[GPL 3](LICENSE). The downloads include [libmpv](https://mpv.io), which is GPL too: see [THIRD_PARTY.md](THIRD_PARTY.md).
-The approach follows [ytm-rs](https://github.com/grapedjuice/ytm-rs).
+Created by [Yashwanth](https://github.com/yashoncode). The approach follows [ytm-rs](https://github.com/grapedjuice/ytm-rs) by @grapedjuice. Video plays through [libmpv](https://mpv.io), which the Windows and macOS downloads include and which is GPL too. Headphone profiles come from [AutoEq](https://github.com/jaakkopasanen/AutoEq) by @jaakkopasanen. The rest is in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+</details>
+
+<br>
+
+<h3 id="support-meetube"><a href="https://buymeacoffee.com/yashwynth"><img src="https://raw.githubusercontent.com/yashoncode/meetube/HEAD/.github/assets/meetube/readme/support.webp" width="100%" alt="Skipped the ads? Buy me a coffee. No ads means no ad money. Your coffee keeps MeeTube going. QR code to the Buy Me a Coffee page."></a></h3>
+
+<p align="center">
+<a href="https://buymeacoffee.com/yashwynth"><img src="https://raw.githubusercontent.com/yashoncode/meetube/HEAD/.github/assets/meetube/readme/coffee.webp" height="52" alt="Buy me a coffee"></a>
+<a href="https://ko-fi.com/yashwynth"><img src="https://raw.githubusercontent.com/yashoncode/meetube/HEAD/.github/assets/meetube/readme/tea.webp" height="52" alt="Buy me a tea on Ko-fi"></a>
+</p>
+
+<p align="center">No money? A star or a share helps just as much. Thank you.<br><sub>In India? UPI: <code>yashwynth@slc</code> or <a href="https://github.com/yashoncode/meetube/blob/HEAD/.github/assets/meetube/upi-qr.jpeg">scan the QR</a>.</sub></p>
+
+<p align="center"><sub>Not affiliated with, or endorsed by, YouTube or Google. <a href="LICENSE">GPLv3</a> © 2026 yashoncode. <a href="THIRD_PARTY.md">Other notices</a>.</sub></p>
