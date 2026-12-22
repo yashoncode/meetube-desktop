@@ -656,10 +656,14 @@ impl Fit {
     }
 }
 
+pub(super) fn pixels(ui: &Ui, rect: Rect) -> [i32; 2] {
+    let ppp = ui.ctx().pixels_per_point();
+    [(rect.width() * ppp).round() as i32, (rect.height() * ppp).round() as i32]
+}
+
 /// mpv's frame at `rect`, in the screen's own pixels.
 pub(super) fn picture(ui: &Ui, player: &mut mpv::Player, gl: Option<&glow::Context>, rect: Rect, corners: egui::CornerRadius) -> Pic {
-    let ppp = ui.ctx().pixels_per_point();
-    let tex = gl.and_then(|gl| player.render(gl, [(rect.width() * ppp).round() as i32, (rect.height() * ppp).round() as i32]));
+    let tex = gl.and_then(|gl| player.render(gl, pixels(ui, rect)));
     if let Some(t) = tex {
         egui::Image::new((t, rect.size())).corner_radius(corners).paint_at(ui, rect);
     }

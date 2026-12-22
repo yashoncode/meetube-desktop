@@ -45,12 +45,13 @@ impl App {
 
     pub(super) fn sign_out(&mut self) {
         self.yt.session.sign_out();
-        self.account = None;
         self.account_changed();
     }
 
     /// What was fetched was for somebody else.
     fn account_changed(&mut self) {
+        self.account = None;
+        self.topics.clear();
         self.watches.clear();
         self.fetching.retain(|f| !f.starts_with('w'));
         self.later.clear();
@@ -58,6 +59,7 @@ impl App {
         self.panel = Default::default();
         self.chip = if self.signed_in() || !self.history.is_empty() { FOR_YOU } else { TOPICS[0] }.to_owned();
         self.list_page = None;
+        (self.list, self.kept) = Default::default();
         self.forget_shorts();
         self.pages.retain(|p| !matches!(p, Page::Feed(..)));
     }
@@ -78,7 +80,8 @@ impl App {
     }
 
     pub(super) fn session_over(&mut self) {
-        self.sign_out();
+        self.yt.session.rest();
+        self.account_changed();
         self.say("YouTube ended the session. Sign in again.");
     }
 

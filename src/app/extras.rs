@@ -164,6 +164,7 @@ impl App {
             });
             self.keys_open = !r.should_close();
         }
+        self.link_box(ctx);
         self.show_notice(ctx);
     }
 

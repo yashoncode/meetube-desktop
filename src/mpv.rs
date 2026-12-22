@@ -9,11 +9,12 @@ use std::sync::OnceLock;
 use eframe::glow::{self, HasContext};
 
 #[cfg(windows)]
-const LIB: &str = "libmpv-2.dll";
+const LIB: &[&str] = &["libmpv-2.dll"];
 #[cfg(target_os = "macos")]
-const LIB: &str = "libmpv.2.dylib";
+/// The one in the app, or Homebrew's.
+const LIB: &[&str] = &["@executable_path/../Frameworks/libmpv.2.dylib", "/opt/homebrew/lib/libmpv.2.dylib", "libmpv.2.dylib"];
 #[cfg(all(unix, not(target_os = "macos")))]
-const LIB: &str = "libmpv.so.2";
+const LIB: &[&str] = &["libmpv.so.2"];
 
 const FORMAT_STRING: c_int = 1;
 const FORMAT_FLAG: c_int = 3;
@@ -103,7 +104,7 @@ macro_rules! api {
             fn load() -> Result<Self, libloading::Error> {
                 // SAFETY: libmpv's C API with the signatures of client.h and render.h (API 2.x).
                 unsafe {
-                    let lib = libloading::Library::new(LIB)?;
+                    let lib = LIB[1..].iter().fold(libloading::Library::new(LIB[0]), |lib, name| lib.or_else(|_| libloading::Library::new(name)))?;
                     $(let $name = *lib.get::<unsafe extern "C" fn($($arg),*) $(-> $ret)?>(concat!("mpv_", stringify!($name), "\0").as_bytes())?;)*
                     Ok(Self { _lib: lib, $($name,)* })
                 }
@@ -212,7 +213,7 @@ fn cut(from: Option<f64>, pos: f64, dur: f64, eof: bool) -> Option<f64> {
 impl Player {
     /// Needs the window's GL context current (it is, during `App::ui`).
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
-        let api = API.get_or_init(|| Api::load().map_err(|e| format!("The video player, {LIB}, didn't load. It belongs next to the app, and needs a graphics driver with Vulkan. ({e})"))).as_ref().map_err(Clone::clone)?;
+        let api = API.get_or_init(|| Api::load().map_err(|e| format!("The video player, {}, didn't load. It belongs next to the app, and needs a graphics driver with Vulkan. ({e})", LIB[LIB.len() - 1]))).as_ref().map_err(Clone::clone)?;
         // SAFETY: the calls follow client.h and render.h: options before initialize, the render
         // context created on the thread whose GL context is current, freed before the handle.
         unsafe {
@@ -301,7 +302,7 @@ impl Player {
         }
     }
 
-    /// Plays a DASH pair: the picture from `video`, the sound from `audio`, from `at` seconds. Unless
+    /// Plays a DASH pair: the picture from `video`, the sound from `audio` (or none), from `at` seconds. Unless
     /// `exact`, from the keyframe before it: decoding from there up to `at` takes a second or more.
     pub fn load(&mut self, video: &str, audio: &str, at: f64, exact: bool) {
         self.error = None;
@@ -309,7 +310,9 @@ impl Player {
         self.loaded = false;
         self.from = Some(at);
         self.command(&["change-list", "audio-files", "clr", ""]);
-        self.command(&["change-list", "audio-files", "append", audio]);
+        if !audio.is_empty() {
+            self.command(&["change-list", "audio-files", "append", audio]);
+        }
         self.command(&["loadfile", video, "replace", "-1", &format!("start={at:.2},hr-seek={}", if exact { "default" } else { "no" })]);
     }
 

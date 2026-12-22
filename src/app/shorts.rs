@@ -20,7 +20,7 @@ const INFO: f32 = 150.0;
 
 #[derive(Default)]
 pub(super) struct Feed {
-    items: Vec<Video>,
+    pub(super) items: Vec<Video>,
     cont: Option<String>,
     pub(super) loading: bool,
     error: Option<String>,
@@ -34,6 +34,43 @@ pub(super) struct Feed {
     panel: Option<Rect>,
     pointer: Option<egui::Pos2>,
     slide: Option<Slide>,
+}
+
+/// A second player. It plays the card under the pointer; and the next Short is open in it, paused on its first frame, and changes places with
+/// the one playing when its turn comes. Then it has the last one's picture until that is out of sight.
+pub(super) struct Spare {
+    pub(super) player: mpv::Player,
+    /// Whose picture it has.
+    pub(super) of: String,
+    /// The picture's and the sound's address, and where it starts.
+    pub(super) what: (String, String, f64),
+    /// What it was last given of the sound's settings (`SoundUi::sent` is the playing one's).
+    sent: Option<crate::sound::Chain>,
+}
+
+impl Spare {
+    pub(super) fn new(player: mpv::Player) -> Self {
+        Self { player, of: String::new(), what: Default::default(), sent: None }
+    }
+
+    /// Whether it can play `id` at once.
+    pub(super) fn ready(&self, id: &str) -> bool {
+        !self.what.0.is_empty() && self.shows(id)
+    }
+
+    /// Whether it has `id`'s picture: to come, or the last one's.
+    pub(super) fn shows(&self, id: &str) -> bool {
+        self.of == id && self.player.loaded() && self.player.error.is_none() && !self.player.loading()
+    }
+
+    /// Changes places with `playing`, which has the picture of `last`.
+    pub(super) fn swap(&mut self, playing: &mut mpv::Player, sound: &sound::SoundUi, last: String) {
+        std::mem::swap(&mut self.player, playing);
+        self.sent = sound.sent.replace(self.sent.take());
+        self.player.set_paused(true);
+        self.player.set_loop(false);
+        (self.of, self.what) = (last, Default::default());
+    }
 }
 
 /// From one Short to the next.
@@ -160,7 +197,7 @@ impl App {
                 let after: Vec<String> = reel.iter().skip_while(|s| s.id != id).skip(1).take(AHEAD).map(|s| s.id.clone()).collect();
                 // One at a time, after this one's own.
                 let mut ready = self.has_streams(&id);
-                for next in after.iter().take(2) {
+                for next in after.iter().take(3) {
                     if ready {
                         self.fetch(next);
                     }
@@ -174,6 +211,65 @@ impl App {
         if more && !self.feed.loading && !self.feed.stopped() {
             self.load_shorts();
         }
+        self.follow_spare();
+    }
+
+    /// Opens the next Short in the spare player, once this one plays and the last is out of sight.
+    fn follow_spare(&mut self) {
+        let Some(mut s) = self.spare.take() else { return };
+        s.player.poll();
+        match self.pages.last() {
+            // An output held exclusively has room for one.
+            Some(Page::Short(v)) if !self.settings.sound.exclusive => {
+                // Only a card's preview loops here.
+                if s.player.looped() {
+                    s.player.stop();
+                    s.player.set_loop(false);
+                    (s.of, s.what) = Default::default();
+                }
+                let plays = self.now.as_ref().is_some_and(|n| n.video.id == v.id && n.took.is_some());
+                let next = self.reel(&v.id).0.iter().skip_while(|r| r.id != v.id).nth(1).map(|n| n.id.clone());
+                if let (true, false, Some(id)) = (plays, self.sliding(), next)
+                    && let Some((_, Ok(streams))) = self.streams.get(&id)
+                    && let Some(video) = streams.pick(self.settings.max_height)
+                {
+                    let what = (video.url.clone(), self.audio_url(&id, streams).to_owned(), self.resume_at(&id));
+                    if s.of != id || s.what != what {
+                        // Its output opens with these: set later, they would open it again.
+                        let playing = self.sound.sent.replace(s.sent.take());
+                        self.apply_audio_to(&s.player);
+                        s.sent = self.sound.sent.replace(playing);
+                        s.player.set_paused(true);
+                        s.player.set_loop(false);
+                        s.player.load(&what.0, &what.1, what.2, false);
+                        (s.of, s.what) = (id, what);
+                    }
+                }
+            }
+            _ if let Some(id) = self.previewed() => {
+                if s.of != id
+                    && let Some((_, Ok(streams))) = self.streams.get(id)
+                    && let Some(video) = streams.pick(480)
+                {
+                    // A live one can have its sound in with the picture.
+                    s.player.set("mute", "yes");
+                    // As a Short may have left them.
+                    s.player.set("vid", "auto");
+                    s.player.set("speed", "1");
+                    s.player.load(&video.url, "", 0.0, false);
+                    s.player.set_loop(true);
+                    s.player.set_paused(false);
+                    // Not `what`: it can't change places with the one playing, having no sound.
+                    (s.of, s.what) = (id.to_owned(), Default::default());
+                }
+            }
+            _ if !s.of.is_empty() => {
+                s.player.stop();
+                (s.of, s.what) = Default::default();
+            }
+            _ => {}
+        }
+        self.spare = Some(s);
     }
 
     fn has_streams(&self, id: &str) -> bool {
@@ -339,6 +435,10 @@ impl App {
             if let Some(b) = backdrop {
                 b.round(ui.painter(), rect);
             }
+            // Out of sight, for its first frame to be there: mpv waits for it to be taken.
+            if let (Some(s), Some(gl)) = (&mut self.spare, &self.gl) {
+                s.player.render(gl, player::pixels(ui, rect));
+            }
             return;
         }
         let Some(s) = &self.feed.slide else { return };
@@ -350,9 +450,11 @@ impl App {
             let r = if backdrop.is_none() && self.settings.ambient { shape(ui, id, rect) } else { rect };
             let r = r.translate(vec2(0.0, s.by * far * (n - place)));
             child.painter().rect_filled(r, 0.0, Color32::BLACK);
+            let spare = self.spare.as_mut().filter(|s| s.shows(id));
             match &mut self.player {
                 // Its last moment; mpv keeps it until the next one is loaded.
                 Some(Ok(p)) if self.now.as_ref().is_some_and(|n| n.video.id == *id) => drop(player::picture(&child, p, self.gl.as_deref(), r, 0.into())),
+                _ if let Some(s) = spare => drop(player::picture(&child, &mut s.player, self.gl.as_deref(), r, 0.into())),
                 _ => paint_still(&child, id, r),
             }
             if let Some(b) = backdrop {

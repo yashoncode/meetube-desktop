@@ -52,7 +52,7 @@ pub(super) struct SoundUi {
     pub open: bool,
     tab: usize,
     /// What mpv was last given.
-    sent: RefCell<Option<Chain>>,
+    pub(super) sent: RefCell<Option<Chain>>,
     /// Levels changed in the running filters, and when: the chain is to be built with them.
     unkept: Cell<Option<Instant>>,
     /// The filters this libmpv lacks.

@@ -39,6 +39,16 @@ impl Session {
         }
     }
 
+    /// YouTube doesn't take it now. What is kept stays: the next start tries it again.
+    pub fn rest(&self) {
+        self.0.lock().unwrap().clear();
+    }
+
+    /// The names of its cookies, for the log.
+    pub fn names(&self) -> String {
+        self.0.lock().unwrap().iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
     /// The `Cookie` and `Authorization` headers for a request made now.
     pub fn headers(&self) -> Option<(String, String)> {
         let cookies = self.0.lock().unwrap();

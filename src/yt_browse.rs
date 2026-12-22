@@ -124,6 +124,12 @@ impl Yt {
         channel(&self.web("browse", body).await?, id)
     }
 
+    /// The account's Home, and the topics YouTube picked for it: their names, and where each starts.
+    pub async fn home(&self) -> anyhow::Result<(Page, Vec<(String, String)>)> {
+        let r = self.web("browse", json!({"browseId": "FEwhat_to_watch"})).await?;
+        Ok((page(&r), topics(&r)))
+    }
+
     /// More of any list `browse` gave: its next page, or the same in another order.
     pub async fn browse_more(&self, token: &str) -> anyhow::Result<Page> {
         Ok(page(&self.web("browse", json!({"continuation": token})).await?))
@@ -318,6 +324,23 @@ fn channel(r: &Value, id: String) -> anyhow::Result<Channel> {
     })
 }
 
+/// "All", the one picked, leads nowhere and is left out.
+fn topics(r: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    walk(r, &mut |k, v| {
+        let token = match k {
+            "chipCloudChipRenderer" => v.pointer("/navigationEndpoint/continuationCommand/token"),
+            "chipViewModel" => v.pointer("/tapCommand/innertubeCommand/continuationCommand/token"),
+            _ => return,
+        };
+        let (name, on) = (text(&v["text"]), v["isSelected"] == true || v["selected"] == true);
+        if let Some(t) = token.and_then(Value::as_str).filter(|_| !on && !name.is_empty() && name != "All" && !out.iter().any(|o| o.0 == name)) {
+            out.push((name, t.to_owned()));
+        }
+    });
+    out
+}
+
 fn about(r: &Value) -> About {
     let mut a = &Value::Null;
     walk(r, &mut |k, v| {
@@ -442,5 +465,14 @@ mod tests {
         let m = mix(&m).unwrap();
         let v = &m.page.items[0];
         assert_eq!((m.title.as_str(), v.title.as_str(), v.channel.as_str(), v.channel_id.as_str(), v.length.as_str()), ("Mix - One", "One", "GSC", "UC3", "3:06"));
+    }
+
+    #[test]
+    fn home_has_the_accounts_topics() {
+        let old = |name: &str, on: bool| json!({"chipCloudChipRenderer": {"text": {"runs": [{"text": name}]}, "isSelected": on, "navigationEndpoint": {"continuationCommand": {"token": format!("t{name}")}}}});
+        let new = json!({"chipViewModel": {"text": "Mixes", "tapCommand": {"innertubeCommand": {"continuationCommand": {"token": "tMixes"}}}}});
+        let r = json!({"richGridRenderer": {"header": {"feedFilterChipBarRenderer": {"contents": [old("All", true), old("Gospel music", false), old("Gospel music", false), new, {"chipCloudChipRenderer": {"text": {"simpleText": "No way on"}}}]}}}});
+        let t = |n: &str| (n.to_owned(), format!("t{n}"));
+        assert_eq!(topics(&r), [t("Gospel music"), t("Mixes")]);
     }
 }

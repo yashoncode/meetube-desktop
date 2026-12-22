@@ -28,6 +28,7 @@ mod embed;
 mod extras;
 mod player;
 mod queue;
+mod remote;
 mod seekhead;
 mod shorts;
 mod sound;
@@ -75,6 +76,8 @@ enum Page {
 enum Msg {
     List { key: u64, append: bool, page: anyhow::Result<yt::Page> },
     Shorts { key: u64, page: anyhow::Result<yt::Page> },
+    /// The account's Home, and its topics.
+    Home(u64, anyhow::Result<(yt::Page, Vec<(String, String)>)>),
     /// A channel or a playlist, or more of one.
     Browse { key: u64, got: anyhow::Result<browse::Got> },
     /// What the search field offers for what was typed.
@@ -100,6 +103,8 @@ enum Msg {
     Later(Vec<Video>),
     /// Whether there is a newer version, and whether that was asked for in Settings.
     Update(anyhow::Result<Option<Update>>, bool),
+    /// A phone asks for something.
+    Phone(crate::lounge::Cmd),
     /// Its installer, downloaded.
     Installer(anyhow::Result<std::path::PathBuf>),
     /// A like, a subscription or a save about this video got to YouTube, or didn't.
@@ -122,6 +127,9 @@ struct List {
     filters: yt_browse::Filters,
     /// The Shorts a search found, kept out of `items`.
     shorts: yt_browse::Shelf,
+    /// How many results were here when the first of them came: their row goes no higher, or what is
+    /// being read would jump.
+    shorts_from: usize,
     channel: Option<yt_browse::Channel>,
     about: Option<yt_browse::About>,
     sort: usize,
@@ -180,6 +188,8 @@ struct Settings {
     accent_from_video: bool,
     /// The window glows in the colours of the card under the pointer, and of the video being watched.
     card_glow: bool,
+    /// A video plays in its card, without sound, while the pointer rests on it.
+    preview: bool,
     /// The window's edges and the letters glow while the search is used.
     search_glow: bool,
     ambient: bool,
@@ -198,7 +208,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, next_delay: 10, sponsorblock: true, captions: false, caption: String::new(), theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false, accent_from_video: true, rail_open: false, mini_corner: 3, card_glow: true, search_glow: true, ambient: true, ambient_speed: 1, look: Default::default(), sound: Default::default() }
+        Self { volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, next_delay: 10, sponsorblock: true, captions: false, caption: String::new(), theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false, accent_from_video: true, rail_open: false, mini_corner: 3, card_glow: true, preview: true, search_glow: true, ambient: true, ambient_speed: 1, look: Default::default(), sound: Default::default() }
     }
 }
 
@@ -270,6 +280,8 @@ pub struct App {
     embed_at: Option<(String, Rect)>,
     pinned: Vec<Video>,
     settings: Settings,
+    /// What YouTube picked for the account, as Home's chips, and where each starts.
+    topics: Vec<(String, String)>,
     account: Option<yt::Account>,
     signing_in: bool,
     later: Vec<Video>,
@@ -293,6 +305,10 @@ pub struct App {
     pip: bool,
     normal: Option<extras::Normal>,
     sound: sound::SoundUi,
+    /// The next Short, open and waiting.
+    spare: Option<shorts::Spare>,
+    preview: Option<browse::Preview>,
+    remote: remote::Remote,
 }
 
 impl App {
@@ -374,6 +390,10 @@ impl App {
             signing_in: false,
             later: Vec::new(),
             notice: None,
+            topics: Vec::new(),
+            spare: None,
+            preview: None,
+            remote: Default::default(),
             update: None,
             updating: false,
             queue: VecDeque::new(),
@@ -389,6 +409,7 @@ impl App {
         };
         if !cfg!(test) {
             app.check_update(false);
+            app.wait_for_phones();
         }
         app.apply_look();
         app.apply_fonts();
@@ -473,8 +494,8 @@ impl App {
         });
     }
 
-    fn chips(&self) -> Vec<&'static str> {
-        let mut c = TOPICS.to_vec();
+    fn chips(&self) -> Vec<&str> {
+        let mut c = if self.topics.is_empty() { TOPICS.to_vec() } else { self.topics.iter().map(|t| t.0.as_str()).collect() };
         if !self.history.is_empty() || self.signed_in() {
             c.insert(0, FOR_YOU);
         }
@@ -504,7 +525,7 @@ impl App {
             }
             Page::Home if self.chip == FOR_YOU && self.signed_in() => {
                 self.list.browse = true;
-                self.spawn(async move { Msg::List { key, append: false, page: yt.feed("FEwhat_to_watch").await } });
+                self.spawn(async move { Msg::Home(key, yt.home().await) });
             }
             Page::Feed(_, id) => {
                 self.list.browse = true;
@@ -544,6 +565,11 @@ impl App {
                     Msg::List { key, append: false, page }
                 });
             }
+            Page::Home if let Some((_, token)) = self.topics.iter().find(|t| t.0 == self.chip) => {
+                let token = token.clone();
+                self.list.browse = true;
+                self.spawn(async move { Msg::List { key, append: false, page: yt.browse_more(&token).await } });
+            }
             Page::Home => {
                 let topic = self.chip.clone();
                 self.spawn(async move { Msg::List { key, append: false, page: yt.search(&topic, Some(yt::POPULAR_THIS_WEEK), None).await } });
@@ -578,13 +604,21 @@ impl App {
 
     /// Plays `video` from `at`, once its streams are here.
     fn play(&mut self, video: &Video, at: f64) {
+        let sent = self.remote.at.take().filter(|s| s.0 == video.id && at == 0.0).map_or(at, |s| s.1);
+        let at = if sent > 0.0 { sent } else { at };
         // Where it was left needs no more than the keyframe before it.
         let (at, exact) = if at > 0.0 { (at, true) } else { (self.resume_at(&video.id), false) };
         let Some((_, Ok(streams))) = self.streams.get(&video.id) else { return };
         let audio = self.audio_url(&video.id, streams).to_owned();
         let Some(Ok(player)) = &mut self.player else { return };
         let Some(v) = streams.pick(self.now.as_ref().filter(|n| n.video.id == video.id).and_then(|n| n.picked).unwrap_or(self.settings.max_height)) else { return };
-        player.load(&v.url, &audio, at, exact);
+        let what = (v.url.clone(), audio, at);
+        if let Some(s) = self.spare.as_mut().filter(|s| s.ready(&video.id) && s.what == what) {
+            let last = self.now.as_ref().map(|n| n.video.id.clone()).unwrap_or_default();
+            s.swap(player, &self.sound, last);
+        } else {
+            player.load(&v.url, &what.1, at, exact);
+        }
         player.set_paused(false);
         if self.settings.captions
             && let Some(c) = pick_caption(streams, &self.settings.caption)
@@ -653,6 +687,16 @@ impl App {
                     self.list.loading = false;
                     match page {
                         Ok(p) => self.append(p, append),
+                        Err(e) => self.list.error = Some(browse::why(&e)),
+                    }
+                }
+                Msg::Home(key, home) if key == self.list.key => {
+                    self.list.loading = false;
+                    match home {
+                        Ok((p, topics)) => {
+                            self.topics = topics;
+                            self.append(p, false);
+                        }
                         Err(e) => self.list.error = Some(browse::why(&e)),
                     }
                 }
@@ -735,6 +779,7 @@ impl App {
                 Msg::Account(Err(_)) => self.session_over(),
                 Msg::Later(v) => self.later = v,
                 Msg::Update(u, asked) => self.found_update(u, asked),
+                Msg::Phone(c) => self.obey_phone(c),
                 Msg::Installer(f) => self.install_update(f),
                 Msg::Changed(id, done) => self.changed(&id, done),
                 _ => {}
@@ -789,7 +834,8 @@ impl App {
         if let Some(v) = wanted.cloned() {
             self.fetch(&v.id);
             let playing = self.now.as_ref().is_some_and(|n| n.video.id == v.id);
-            if !playing && !self.sliding() && self.player.as_ref().is_some_and(|p| p.is_ok()) && matches!(self.streams.get(&v.id), Some((_, Ok(_)))) {
+            let waits = self.sliding() && !self.spare.as_ref().is_some_and(|s| s.ready(&v.id));
+            if !playing && !waits && self.player.as_ref().is_some_and(|p| p.is_ok()) && matches!(self.streams.get(&v.id), Some((_, Ok(_)))) {
                 let v = v.clone();
                 self.play(&v, 0.0);
             } else if !playing
@@ -806,11 +852,23 @@ impl App {
         if !append {
             self.list.items.clear();
         }
-        let shorts = self.list.browse || self.list.filters.shorts();
+        // The account's Home has them in a row of their own, as YouTube has: the feed's, these first.
+        let home = self.list.browse && self.list_page == Some(Page::Home);
+        let shorts = self.list.browse && !home || self.list.filters.shorts();
+        let before = self.list.items.len();
+        let mut at = if append { self.feed.items.len() } else { 0 };
         for mut v in p.items {
             if v.kind == Kind::Short && !shorts {
+                if home && !self.feed.items.iter().any(|o| o.id == v.id) {
+                    self.feed.items.insert(at, v);
+                    at += 1;
+                    continue;
+                }
                 // Home's topics are for videos.
                 if matches!(self.list_page, Some(Page::Search(_))) && !self.list.shorts.items.iter().any(|o| o.id == v.id) {
+                    if self.list.shorts.items.is_empty() {
+                        self.list.shorts_from = before;
+                    }
                     self.list.shorts.title = "Shorts".into();
                     self.list.shorts.items.push(v);
                 }
@@ -983,11 +1041,15 @@ impl App {
 
     fn apply_audio(&self) {
         if let Some(Ok(p)) = &self.player {
-            p.set("volume", &format!("{:.0}", self.settings.volume));
-            p.set("mute", if self.settings.muted { "yes" } else { "no" });
-            p.set("speed", &format!("{}", self.settings.speed));
-            self.apply_sound(p, false);
+            self.apply_audio_to(p);
         }
+    }
+
+    fn apply_audio_to(&self, p: &mpv::Player) {
+        p.set("volume", &format!("{:.0}", self.settings.volume));
+        p.set("mute", if self.settings.muted { "yes" } else { "no" });
+        p.set("speed", &format!("{}", self.settings.speed));
+        self.apply_sound(p, false);
     }
 
     /// The video again from where it is, in the quality and sound now wanted.
@@ -1139,7 +1201,10 @@ impl App {
     // ------------------------------------------------------------------ pages
 
     /// Does what was asked of a list's cards.
-    fn act(&mut self, ui: &Ui, hits: Hits) {
+    fn act(&mut self, ui: &mut Ui, hits: Hits) {
+        if let Some((id, (pic, clip))) = hits.hovered.as_ref().zip(hits.pic) {
+            self.show_preview(ui, id, pic, clip);
+        }
         self.hovering(hits.hovered, ui.input(|i| i.time));
         if let Some(v) = hits.save {
             self.toggle_saved(&v);
@@ -1281,6 +1346,7 @@ impl eframe::App for App {
         self.mind_voice();
         let ended = matches!(&self.player, Some(Ok(p)) if p.ended());
         self.count_down(ended, Instant::now());
+        self.tell_phones();
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -1295,6 +1361,14 @@ impl eframe::App for App {
         }
         if let (Some(Ok(p)), Some(gl)) = (&mut self.player, &self.gl) {
             p.attach(gl, frame);
+        }
+        // Once the first Short plays, so it isn't held up.
+        if self.spare.is_none()
+            && (self.previewed().is_some() || matches!(self.page(), Page::Short(_)) && self.now.as_ref().is_some_and(|n| n.took.is_some()))
+            && let (Some(Ok(_)), Some(gl), Ok(mut p)) = (&self.player, &self.gl, mpv::Player::new(&ctx))
+        {
+            p.attach(gl, frame);
+            self.spare = Some(shorts::Spare::new(p));
         }
         self.show_icon(&ctx, frame);
         #[cfg(windows)]
@@ -1420,6 +1494,9 @@ impl eframe::App for App {
         if let Some(Ok(p)) = &mut self.player {
             p.destroy(gl);
         }
+        if let Some(s) = &mut self.spare {
+            s.player.destroy(gl);
+        }
     }
 }
 
@@ -1479,6 +1556,8 @@ struct Hits {
     /// Into the queue; true: at its front.
     queue: Option<(Video, bool)>,
     hovered: Option<String>,
+    /// The picture of the card under the pointer, and the part of the window it may be in.
+    pic: Option<(Rect, Rect)>,
 }
 
 /// Cards in as many columns as fit. `saved` is what Watch later holds.
@@ -1509,6 +1588,7 @@ fn card(ui: &mut Ui, v: &Video, w: f32, saved: &[Video], hits: &mut Hits) {
     // Not `hovered`: the menu's button is part of the card.
     if resp.contains_pointer() && matches!(v.kind, Kind::Video | Kind::Short) {
         hits.hovered = Some(v.id.clone());
+        hits.pic = Some((rect.with_max_y(rect.top() + thumb_h), ui.clip_rect()));
     }
     browse::quiet_hover(ui, &g, rect.expand(8.0), glass::radius() + 4.0, &resp);
     if resp.clicked() {

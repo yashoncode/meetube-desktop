@@ -318,12 +318,13 @@ impl App {
             pad(ui, |ui| {
                 let g = Glass::of(ui);
                 title(ui, &g, "Home");
-                let chips = app.chips();
+                let chips: Vec<String> = app.chips().into_iter().map(str::to_owned).collect();
+                let names: Vec<&str> = chips.iter().map(String::as_str).collect();
                 let picked = chips.iter().position(|c| *c == app.chip).unwrap_or(0);
                 // The first one's word lines up with the title, not its pill.
                 sideways("chips").show(ui, |ui| {
-                    if let Some(i) = g.track(ui, &chips, picked) {
-                        app.chip = chips[i].to_owned();
+                    if let Some(i) = g.track(ui, &names, picked) {
+                        app.chip = chips[i].clone();
                         app.reload();
                     }
                 });
@@ -345,6 +346,42 @@ impl App {
                 }
             });
         });
+    }
+
+    /// The video of the card at `pic`, played in it once the pointer has rested there.
+    pub(super) fn show_preview(&mut self, ui: &mut Ui, id: &str, pic: Rect, clip: Rect) {
+        let now = ui.input(|i| i.time);
+        if !self.settings.preview {
+            return;
+        }
+        match &mut self.preview {
+            Some(p) if p.id == id && now - p.seen < 0.3 => p.seen = now,
+            p => *p = Some(Preview { id: id.to_owned(), since: now, seen: now }),
+        }
+        let since = self.preview.as_ref().map_or(now, |p| p.since);
+        if now - since < RESTED {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(RESTED - (now - since)));
+            return;
+        }
+        // A pointer at rest asks for no frames, and `seen` has to stay fresh.
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+        let (Some(s), Some(gl)) = (&mut self.spare, &self.gl) else { return };
+        // Taken even before it is shown: mpv waits for its first frame to be.
+        let Some(tex) = s.player.render(gl, player::pixels(ui, pic)).filter(|_| s.of == id) else { return };
+        let t = ui.ctx().animate_bool_with_time(Id::unique(("preview", id, since.to_bits())), s.shows(id), if glass::tune().still { 0.0 } else { 0.25 });
+        if t > 0.0 {
+
+            let mut child = ui.new_child(UiBuilder::new().max_rect(pic));
+            child.set_clip_rect(clip);
+            egui::Image::new((tex, pic.size())).corner_radius(glass::radius() as u8).tint(Color32::WHITE.gamma_multiply(t)).paint_at(&child, pic);
+        }
+    }
+
+    /// The video to play in its card now.
+    pub(super) fn previewed(&self) -> Option<&str> {
+        // Time stands still while minimised.
+        let (now, shown) = self.ctx.input(|i| (i.time, i.viewport().visible() != Some(false)));
+        self.preview.as_ref().filter(|p| shown && now - p.seen < 0.3 && p.seen - p.since >= RESTED).map(|p| p.id.as_str())
     }
 
     pub(super) fn search_page(&mut self, ui: &mut Ui, q: &str) {
@@ -415,12 +452,17 @@ impl App {
                         row(ui, &g, v, ui.available_width(), 80.0, Some(i + 1), self.saved(), &mut hits);
                     }
                 } else {
-                    // Search's Shorts, and Home's from the feed, come in one row, after the best matches.
+                    // Shorts come in one row: under Home's first videos, and after Search's best matches.
                     let home = page == Page::Home && !l.items.is_empty();
                     let feed = if home { self.feed.shelf() } else { Default::default() };
                     let shorts = if home { &feed } else { &l.shorts };
                     let coming = home && shorts.items.is_empty() && self.feed.loading;
-                    let first = if shorts.items.is_empty() && !coming { 0 } else { (2 * columns(ui.available_width(), glass::tune().card).0).min(items.len()) };
+                    let first = if shorts.items.is_empty() && !coming {
+                        0
+                    } else {
+                        let cols = columns(ui.available_width(), glass::tune().card).0;
+                        if home { cols } else { (2 * cols).max(l.shorts_from.next_multiple_of(cols)) }.min(items.len())
+                    };
                     grid(ui, &items[..first], self.saved(), &mut hits);
                     if coming {
                         heading(ui, &g, "Shorts");
@@ -648,6 +690,9 @@ impl App {
                     setting(ui, &g, "Glow from cards", "The window takes the colours of the video under the pointer", 60.0, |ui| {
                         g.switch(ui, &mut self.settings.card_glow, "Glow from cards");
                     });
+                    setting(ui, &g, "Preview on hover", "A video plays in its card, without sound, while the pointer rests on it", 60.0, |ui| {
+                        g.switch(ui, &mut self.settings.preview, "Preview on hover");
+                    });
                     setting(ui, &g, "Search glow", "The window's edges and the letters light up while you search", 60.0, |ui| {
                         g.switch(ui, &mut self.settings.search_glow, "Search glow");
                     });
@@ -695,6 +740,7 @@ impl App {
                 });
                 section(ui, &g, "Sound", |ui| self.sound_settings(ui));
                 let hw = self.player.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.get_string("hwdec-current")).filter(|s| !s.is_empty() && s != "no");
+                section(ui, &g, "Phone", |ui| self.phone_settings(ui, &g));
                 section(ui, &g, "About", |ui| {
                     ui.label(RichText::new(format!("MeeTube Desktop {}", env!("CARGO_PKG_VERSION"))).font(glass::semibold(15.0)).color(g.text));
                     self.update_button(ui, &g);
@@ -717,6 +763,16 @@ impl App {
 }
 
 // ---------------------------------------------------------------------- widgets
+
+/// How long the pointer rests on a card before its video plays there, in seconds.
+const RESTED: f64 = 0.5;
+
+/// The card under the pointer: its video, since when, and when it was last there.
+pub(super) struct Preview {
+    id: String,
+    since: f64,
+    seen: f64,
+}
 
 pub(super) const FULL_UV: Rect = Rect { min: egui::Pos2::ZERO, max: pos2(1.0, 1.0) };
 
@@ -1139,5 +1195,56 @@ mod tests {
             assert_eq!(cols, n);
             assert!((cols as f32 * (card + CARD_GAP) - CARD_GAP - w).abs() < 0.01);
         }
+    }
+
+    /// Results go on below: what is in sight stays, also when the next ones bring Shorts.
+    #[test]
+    fn more_results_move_nothing() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+        let v = |i: usize, kind| Video { kind, id: format!("v{i}"), title: format!("T{i}"), ..Default::default() };
+        app.pages.push(Page::Search("q".into()));
+        app.list_page = Some(Page::Search("q".into()));
+        app.append(yt::Page { items: (0..20).map(|i| v(i, Kind::Video)).collect(), cont: None }, false);
+        let ctx = app.ctx.clone();
+        let mut before: HashMap<String, f32> = HashMap::new();
+        let mut followed = 0;
+        for frame in 0..200 {
+            if frame == 60 {
+                app.append(yt::Page { items: (20..60).map(|i| v(i, if i % 4 == 0 { Kind::Short } else { Kind::Video })).collect(), cont: None }, true);
+            }
+            let mut input = egui::RawInput { time: Some(frame as f64 / 60.0), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1300.0, 800.0))), events: vec![egui::Event::PointerMoved(pos2(300.0, 350.0))], ..Default::default() };
+            if frame % 8 == 0 && !(50..75).contains(&frame) {
+                input.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() });
+            }
+            app.glide.step(&mut input);
+            let mut out = ctx.run_ui(input, |ui| app.search_page(ui, "q"));
+            out.textures_delta.clear();
+            let titles = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_owned(), t.pos.y)) } else { None });
+            let at: HashMap<String, f32> = titles.filter(|(t, _)| t.starts_with('T') && t[1..].parse::<usize>().is_ok()).collect();
+            let by: Vec<f32> = at.iter().filter_map(|(k, y)| before.get(k).map(|b| y - b)).collect();
+            followed += by.len();
+            if frame > 5 {
+                assert!(by.iter().all(|d| (d - by[0]).abs() < 1.1 && (-60.0..=0.5).contains(d)), "frame {frame}: {by:?}");
+            }
+            before = at;
+        }
+        assert!(followed > 500 && app.list.shorts.items.len() == 10, "{followed}");
+    }
+
+    #[test]
+    fn homes_shorts_are_in_their_row() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+        let page = |ids: std::ops::Range<usize>| yt::Page { items: ids.map(|i| Video { kind: if i % 3 == 0 { Kind::Short } else { Kind::Video }, id: format!("v{i}"), ..Default::default() }).collect(), cont: None };
+        app.list_page = Some(Page::Home);
+        app.list.browse = true;
+        app.feed.items = vec![Video { kind: Kind::Short, id: "fed".into(), ..Default::default() }];
+        app.append(page(0..6), false);
+        app.append(page(6..9), true);
+        let ids = |l: &[Video]| l.iter().map(|v| v.id.clone()).collect::<Vec<_>>();
+        assert_eq!((ids(&app.feed.items), ids(&app.list.items)), (["v0", "v3", "fed", "v6"].map(String::from).to_vec(), ["v1", "v2", "v4", "v5", "v7", "v8"].map(String::from).to_vec()));
     }
 }

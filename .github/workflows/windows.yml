@@ -1,7 +1,9 @@
-# Only when the owner pushes a version tag: not on a push to a branch, a pull request or a merge.
-name: Release
+# Only by hand (Run workflow), or when the owner pushes a version tag. Apart from the other systems':
+# one that waits for a machine holds up none of them.
+name: Windows
 
 on:
+  workflow_dispatch:
   push:
     tags: ['v*']
 
@@ -10,46 +12,28 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
 
 env:
   RUST: 1.98.1
   CARGO_TERM_COLOR: always
 
 jobs:
-  # No format check: the code keeps its own long lines. No macOS: there is no download for it yet, and
-  # GitHub often has no such machine free, which failed the whole run.
-  test:
-    if: github.actor == github.repository_owner
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2025, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install $RUST --profile minimal --component clippy && rustup default $RUST
-        shell: bash
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-
-  # The zip and the installer, attached to a draft release.
   package:
-    needs: test
+    if: github.actor == github.repository_owner
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: The tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
         shell: bash
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" <(tr -d '\r' < Cargo.toml)
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: rustup toolchain install $RUST --profile minimal --component clippy && rustup default $RUST
         shell: bash
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
       - run: packaging/windows.ps1 -Installer
         shell: powershell
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -61,7 +45,9 @@ jobs:
             target/dist/SHA256SUMS.txt
           if-no-files-found: error
 
+  # Onto the tag's draft release, which the first of the systems to get here makes.
   release:
+    if: github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -72,7 +58,9 @@ jobs:
         with:
           name: windows
           path: dist
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --title "MeeTube $GITHUB_REF_NAME"
+      - run: |
+          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "MeeTube $GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

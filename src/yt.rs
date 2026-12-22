@@ -240,6 +240,18 @@ async fn send(req: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response
     }
 }
 
+/// Whether the connection broke off on the way, so that `endpoint` is to be asked again. The h2 crate ends one after 100
+/// empty frames, which YouTube sends now and then: every connection comes to it, and takes along what is loading.
+fn cut_off(endpoint: &str, e: &anyhow::Error) -> bool {
+    // Only what changes nothing: the rest could be done twice.
+    let reads = ["browse", "next", "search", "player", "visitor_id", "reel/", "account/", "navigation/", "live_chat/get_"].iter().any(|r| endpoint.starts_with(r));
+    let cut = reads && e.downcast_ref::<reqwest::Error>().is_some_and(|e| !e.is_timeout() && (e.is_body() || e.is_decode() || e.is_request()));
+    if cut {
+        log::info!("{endpoint}: cut off, asked again");
+    }
+    cut
+}
+
 impl Yt {
     pub fn new() -> Self {
         let http = reqwest::Client::builder().gzip(true).connect_timeout(Duration::from_secs(8)).pool_idle_timeout(Duration::from_secs(90)).build().expect("an HTTP client");
@@ -294,7 +306,14 @@ impl Yt {
     }
 
     pub(crate) async fn post(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
-        let req = self.http.post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false")).header("User-Agent", WEB_UA).header("Origin", ORIGIN).timeout(Duration::from_secs(10)).json(&body);
+        match self.post_once(endpoint, &body).await {
+            Err(e) if cut_off(endpoint, &e) => self.post_once(endpoint, &body).await,
+            r => r,
+        }
+    }
+
+    async fn post_once(&self, endpoint: &str, body: &Value) -> anyhow::Result<Value> {
+        let req = self.http.post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false")).header("User-Agent", WEB_UA).header("Origin", ORIGIN).timeout(Duration::from_secs(10)).json(body);
         Ok(send(req).await?.error_for_status()?.json().await?)
     }
 
@@ -316,8 +335,15 @@ impl Yt {
     async fn ask(&self, endpoint: &str, mut body: Value) -> anyhow::Result<Option<Value>> {
         let visitor = self.visitor().await?;
         body["context"] = web_context(visitor);
+        match self.ask_once(endpoint, &body, visitor).await {
+            Err(e) if cut_off(endpoint, &e) => self.ask_once(endpoint, &body, visitor).await,
+            r => r,
+        }
+    }
+
+    async fn ask_once(&self, endpoint: &str, body: &Value, visitor: &str) -> anyhow::Result<Option<Value>> {
         let (cookies, authorization) = self.session.headers().ok_or_else(|| anyhow::anyhow!("signed out"))?;
-        let req = self.http.post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false")).header("X-Youtube-Client-Name", "1").header("X-Youtube-Client-Version", WEB_VERSION).header("X-Goog-Visitor-Id", visitor).json(&body);
+        let req = self.http.post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false")).header("X-Youtube-Client-Name", "1").header("X-Youtube-Client-Version", WEB_VERSION).header("X-Goog-Visitor-Id", visitor).json(body);
         let r = self.signed(req, &cookies, &authorization).await?;
         if r.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Ok(None);
@@ -351,8 +377,8 @@ impl Yt {
                 }
             }
         }
-        log::warn!("{endpoint}: YouTube ended the session");
-        self.session.sign_out();
+        log::warn!("{endpoint}: YouTube ended the session; it had {}", self.session.names());
+        self.session.rest();
     }
 
     /// Keeps the session from running out, as an open tab of youtube.com does: Google takes its
@@ -378,7 +404,9 @@ impl Yt {
         let r = send(req).await?.error_for_status()?;
         let new: Vec<&str> = r.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).collect();
         self.session.renew(&cookies, new.iter().copied());
-        Ok(new.iter().any(|c| c.contains("PSIDTS=")))
+        let names: Vec<&str> = new.iter().filter_map(|c| c.split('=').next()).collect();
+        log::info!("renewing the session: {}, new {names:?}", r.status());
+        Ok(names.iter().any(|n| n.ends_with("PSIDTS")))
     }
 
     /// Sends `req`, which must be to youtube.com, as the account.
@@ -411,8 +439,8 @@ impl Yt {
             }
         }
         if last?.is_none_or(|r| logged_out(&r)) {
-            log::warn!("YouTube doesn't know the session");
-            self.session.sign_out();
+            log::warn!("YouTube doesn't know the session; it had {}", self.session.names());
+            self.session.rest();
         }
         anyhow::bail!("YouTube didn't take the sign in")
     }
@@ -549,6 +577,13 @@ impl Yt {
     }
 
     async fn player(&self, id: &str, c: &Client, visitor: &str) -> anyhow::Result<Value> {
+        match self.player_once(id, c, visitor).await {
+            Err(e) if cut_off("player", &e) => self.player_once(id, c, visitor).await,
+            r => r,
+        }
+    }
+
+    async fn player_once(&self, id: &str, c: &Client, visitor: &str) -> anyhow::Result<Value> {
         let body = json!({
             "context": {"client": {
                 "clientName": c.name,
@@ -783,7 +818,7 @@ fn opinions(r: &Value) -> (Option<bool>, bool) {
 }
 
 /// The id the web player makes up for each time a video is played.
-fn nonce() -> String {
+pub(crate) fn nonce() -> String {
     use std::hash::{BuildHasher, Hasher};
     const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let n = [(); 2].map(|_| std::collections::hash_map::RandomState::new().build_hasher().finish());
@@ -881,6 +916,27 @@ mod tests {
         assert_eq!(send(reqwest::Client::new().post(url).body("a")).await.unwrap().status(), 200);
     }
 
+    #[tokio::test]
+    async fn an_answer_cut_off_is_asked_for_again_unless_it_writes() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for head in ["200 OK\r\nContent-Length: 7", "404 Not Found\r\nContent-Length: 0"] {
+                let (mut s, _) = server.accept().unwrap();
+                let _ = s.read(&mut [0; 4096]);
+                write!(s, "HTTP/1.1 {head}\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let get = async || anyhow::Error::from(match reqwest::get(&url).await.unwrap().error_for_status() {
+            Ok(r) => r.json::<Value>().await.unwrap_err(),
+            Err(e) => e,
+        });
+        let cut = get().await;
+        assert!(cut_off("browse", &cut) && !cut_off("comment/create_comment", &cut));
+        assert!(!cut_off("browse", &get().await)); // an answer, if not a good one
+    }
+
     #[test]
     fn both_list_shapes_parse_and_repeat_once() {
         let r = json!({"a": [
@@ -933,7 +989,8 @@ mod tests {
         // Not on the first word against it.
         assert!(yt.session.signed_in());
         assert!(yt.account().await.is_err());
-        assert!(!yt.session.signed_in() && !Yt::new().session.signed_in());
+        // Kept for the next start, all the same.
+        assert!(!yt.session.signed_in() && Yt::new().session.signed_in());
     }
 
     /// Asks YouTube: live now and made for kids, which visionOS is refused, and one it isn't.

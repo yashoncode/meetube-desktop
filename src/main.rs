@@ -5,6 +5,7 @@ mod covers;
 mod glass;
 mod instance;
 mod loader;
+mod lounge;
 mod mpv;
 mod report;
 mod session;
