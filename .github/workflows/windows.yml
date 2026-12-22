@@ -65,7 +65,7 @@ jobs:
           path: dist
       - run: |
           case "$GITHUB_REF_NAME" in
-            v0.*) kind=--prerelease beta=" Beta" ;;
+            v0.*) kind=--latest beta=" Beta" ;;
             *) kind=--draft beta= ;;
           esac
           # Another system's may have made it a moment ago.

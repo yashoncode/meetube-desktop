@@ -56,7 +56,7 @@ This is a beta. Linux and macOS are little tried, and **signing in works only on
 
 Playing video needs a graphics driver with OpenGL and Vulkan. The Linux and macOS files each have a `.sha256` beside them.
 
-The app doesn't announce betas. New ones are on the releases page and on [Telegram](https://t.me/meetubecommunity).
+The app offers each new version, betas too. They are also on the releases page and on [Telegram](https://t.me/meetubecommunity).
 
 </details>
 
@@ -163,7 +163,7 @@ The player needs `libmpv-2.dll` next to `meetube.exe` (Linux: `libmpv.so.2` from
 
 `MEETUBE_DATA=<file>` keeps the settings and history in another file, to try things out.
 
-To release, set the version in `Cargo.toml` and push the tag `v<version>`. GitHub then builds for Windows, Linux and macOS, each in a workflow of its own, and puts the downloads on the release: a beta before 1.0, out at once and not offered by the app; after it a draft. A build can also be started by hand, or made here with `packaging/windows.ps1 -Installer`, `packaging/linux.sh` or `packaging/macos.sh`. Once a draft is published, the app offers the new version to everyone who has an older one.
+To release, set the version in `Cargo.toml` and push the tag `v<version>`. GitHub then builds for Windows, Linux and macOS, each in a workflow of its own, and puts the downloads on the release: a beta before 1.0, out at once and offered by the app; after it a draft. A build can also be started by hand, or made here with `packaging/windows.ps1 -Installer`, `packaging/linux.sh` or `packaging/macos.sh`. Once a draft is published, the app offers the new version to everyone who has an older one.
 
 What comes next is in [PLAN.md](PLAN.md).
 
