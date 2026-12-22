@@ -260,6 +260,9 @@ pub struct App {
     saved: Vec<Video>,
     /// The channels pinned to the rail, in its order, as a video of each.
     glide: extras::Glide,
+    /// How often the screen the window is on shows a frame, and when that was last asked.
+    hz: f32,
+    hz_at: Option<Instant>,
     /// YouTube's own player and the video in it (none when it couldn't open), and where the page
     /// wants one.
     #[cfg(windows)]
@@ -360,6 +363,8 @@ impl App {
             history,
             saved,
             glide: Default::default(),
+            hz: 60.0,
+            hz_at: None,
             #[cfg(windows)]
             embed: None,
             embed_at: None,
@@ -1256,13 +1261,20 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         #[cfg(windows)]
         self.voice_esc(input);
+        // egui takes every screen for one of 60 Hz: what moves would begin with a jump on a faster one.
+        input.predicted_dt = 1.0 / self.hz;
         if !matches!(self.pages.last(), Some(Page::Short(_))) && ctx.global_style().scroll_animation.duration.max > 0.0 && self.glide.step(input) {
             ctx.request_repaint();
         }
     }
 
     /// Here and not in `ui`: it runs minimised too, where the next video has to start as well.
-    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, _: &egui::Context, frame: &mut eframe::Frame) {
+        if self.hz_at.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
+            self.hz_at = Some(Instant::now());
+            let hz = frame.winit_window().and_then(|w| w.current_monitor()?.refresh_rate_millihertz());
+            self.hz = hz.map_or(60.0, |mhz| (mhz as f32 / 1000.0).clamp(24.0, 1000.0));
+        }
         self.pump();
         self.follow_playback();
         #[cfg(windows)]

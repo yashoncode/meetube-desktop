@@ -162,7 +162,7 @@ impl App {
     }
 
     /// YouTube's reasons to report a comment, over the page.
-    fn report_form(&mut self, ui: &mut Ui) {
+    pub(super) fn report_form(&mut self, ui: &mut Ui) {
         let Some(r) = &mut self.panel.wide.report else { return };
         let g = Glass::of(ui);
         let (mut send, mut close) = (false, false);
@@ -420,18 +420,18 @@ fn write_box(ui: &mut Ui, of: &str, text: &mut String, send: &str, acts: &mut Ve
     });
 }
 
-/// What the wide rows need.
-struct Rows<'a> {
-    panel: &'a Panel,
-    video: &'a str,
-    signed_in: bool,
-    drafts: &'a mut HashMap<String, String>,
-    acts: &'a mut Vec<Act>,
+/// What the rows need.
+pub(super) struct Rows<'a> {
+    pub(super) panel: &'a Panel,
+    pub(super) video: &'a str,
+    pub(super) signed_in: bool,
+    pub(super) drafts: &'a mut HashMap<String, String>,
+    pub(super) acts: &'a mut Vec<Act>,
 }
 
 impl Rows<'_> {
     /// A comment, its picture `size` across, the box to answer it, and its replies when they are open.
-    fn comment(&mut self, ui: &mut Ui, c: &Comment, size: f32) {
+    pub(super) fn comment(&mut self, ui: &mut Ui, c: &Comment, size: f32) {
         let g = Glass::of(ui);
         let local = c.id.starts_with(LOCAL);
         let channel = Go::Channel { id: c.channel_id.clone(), name: c.author.trim_start_matches('@').to_owned() };
@@ -476,7 +476,7 @@ impl Rows<'_> {
                 self.acts.push(Act::Go(channel));
             }
         });
-        ui.add_space(if size < PICTURE { 4.0 } else { 12.0 });
+        ui.add_space(if size < 32.0 { 4.0 } else { 12.0 });
     }
 
     /// Like, dislike, the creator's heart, Reply.
@@ -511,14 +511,13 @@ impl Rows<'_> {
         });
     }
 
-    /// The menu, in the corner of `row` while the pointer is on it.
+    /// The menu, in the corner of `row`: brighter while the pointer is on it.
     fn dots(&mut self, ui: &mut Ui, g: &Glass, c: &Comment, row: Rect) {
         let rect = Rect::from_min_size(pos2(row.right() - 36.0, row.top()), vec2(36.0, 36.0));
         let more = named(ui.interact(rect, ui.scope_id().with("more"), Sense::click()), "More");
         g.state(ui.painter(), rect, 18.0, g.text, &more);
-        if ui.rect_contains_pointer(row) || more.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more)) {
-            paint_icon(ui, icon::MORE, rect.center(), 20.0, g.text);
-        }
+        let lit = ui.rect_contains_pointer(row) || more.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
+        paint_icon(ui, icon::MORE, rect.center(), 20.0, if lit { g.text } else { g.weak });
         egui::Popup::menu(&more).show(|ui| {
             if !c.channel_id.is_empty() && ui.button("Open channel").clicked() {
                 self.acts.push(Act::Go(Go::Channel { id: c.channel_id.clone(), name: c.author.trim_start_matches('@').to_owned() }));

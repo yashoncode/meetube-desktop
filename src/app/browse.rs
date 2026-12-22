@@ -988,7 +988,7 @@ pub(super) fn bone(ui: &Ui, g: &Glass, rect: Rect, radius: f32) {
     }
     let wave = (ui.input(|i| i.time) as f32 * 3.2 - (rect.center().x + rect.center().y * 0.5) / 260.0).sin();
     ui.painter().rect_filled(rect, radius, g.surf.gamma_multiply(0.8 + 0.25 * wave));
-    ui.ctx().request_repaint_after(Duration::from_millis(33));
+    ui.ctx().request_repaint();
 }
 
 /// `lines` rows of cards (or of a playlist) to come, in the shape they will have.

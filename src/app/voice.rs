@@ -147,7 +147,7 @@ impl App {
                 p.circle_filled(mark, 20.0 + 7.0 * beat, glass::accent().gamma_multiply(0.30 - 0.15 * beat));
                 p.circle_filled(mark, 19.0, glass::accent());
                 if !still {
-                    ui.ctx().request_repaint_after(Duration::from_millis(33));
+                    ui.ctx().request_repaint();
                 }
             } else {
                 p.circle_filled(mark, 19.0, g.hov);

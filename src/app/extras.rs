@@ -287,26 +287,25 @@ pub(super) struct Glide {
     speed: egui::Vec2,
     modifiers: egui::Modifiers,
     at: f64,
+    /// How fast it is run off: a touchpad's moves only just enough to fill the frames between them.
+    pull: f32,
 }
 
 impl Glide {
     /// Takes the notches out of `input` and puts this frame's part of the way in. Whether there is more.
     pub(super) fn step(&mut self, input: &mut egui::RawInput) -> bool {
         const NOTCH: f32 = 100.0;
-        const PULL: f32 = 18.0;
+        const WHEEL: f32 = 18.0;
+        const TOUCHPAD: f32 = 45.0;
         let still = self.left == egui::Vec2::ZERO;
-        let mut way = egui::Vec2::ZERO;
         input.events.retain(|e| {
             let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, modifiers, .. } = e else { return true };
             if modifiers.ctrl || modifiers.command {
                 return true;
             }
             self.modifiers = *modifiers;
-            // Windows gives a touchpad's moves as bits of a notch: they are as smooth as the fingers.
-            if delta.length() < 0.99 {
-                way += *delta * NOTCH;
-                return false;
-            }
+            // Windows gives a touchpad's moves as bits of a notch, and fewer of them than there are frames.
+            self.pull = if delta.length() < 0.99 { TOUCHPAD } else { WHEEL };
             // Turned back: at once.
             if self.left.dot(*delta) < 0.0 {
                 (self.left, self.speed) = Default::default();
@@ -315,16 +314,18 @@ impl Glide {
             false
         });
         let now = input.time.unwrap_or(self.at + input.predicted_dt as f64);
-        let dt = if still { input.predicted_dt } else { (now - self.at) as f32 }.clamp(0.0, 0.05);
+        // Whole frames of the screen: the clock wavers around them, and that would show.
+        let frame = input.predicted_dt;
+        let dt = if still { frame } else { ((now - self.at) as f32 / frame).round().max(1.0) * frame }.min(0.05);
         self.at = now;
         // A spring that never swings past, solved exactly, so any frame rate goes the same way.
-        let (fade, push) = ((-PULL * dt).exp(), (self.left * PULL - self.speed) * dt);
+        let (fade, push) = ((-self.pull * dt).exp(), (self.left * self.pull - self.speed) * dt);
         let mut left = (self.left + push) * fade;
-        self.speed = (self.speed + push * PULL) * fade;
+        self.speed = (self.speed + push * self.pull) * fade;
         if left.length() < 0.5 {
             (left, self.speed) = Default::default();
         }
-        way += self.left - left;
+        let way = self.left - left;
         self.left = left;
         if way == egui::Vec2::ZERO {
             return false;
@@ -342,7 +343,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_notch_glides_all_its_way_and_a_touchpad_goes_at_once() {
+    fn a_notch_glides_all_its_way_and_a_touchpad_follows_closely() {
         let mut g = Glide::default();
         let mut t = 0.0;
         // How far it goes in a frame, with the wheel turned by `lines`.
@@ -365,7 +366,11 @@ mod tests {
         assert!((ways.iter().sum::<f32>() + 100.0).abs() < 0.01 && (30..72).contains(&ways.len()), "{ways:?}");
         // In and out, never back, and no frame a jump.
         assert!(ways[0] > -2.0 && ways.iter().all(|w| (-6.0..=0.0).contains(w)), "{ways:?}");
-        assert!((frame(-0.1).0 + 10.0).abs() < 0.01 && !frame(0.0).1);
+        // Moves every other frame come out even, and stop with the fingers.
+        let ways: Vec<f32> = (0..60).map(|i| frame(if i % 2 == 0 { -0.1 } else { 0.0 }).0).collect();
+        assert!(ways[20..].iter().all(|w| (-6.0..=-4.0).contains(w)), "{ways:?}");
+        let rest: Vec<f32> = (0..40).map(|_| frame(0.0).0).collect();
+        assert!((ways.iter().chain(&rest).sum::<f32>() + 300.0).abs() < 0.6, "{rest:?}");
     }
 
     #[test]

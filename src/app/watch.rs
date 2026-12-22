@@ -578,6 +578,7 @@ impl App {
         if !matches!(self.watches.get(&video.id), Some(Ok(_))) {
             return;
         }
+        self.report_form(ui);
         self.first_comments(video);
         let mut sort = None;
         ui.horizontal(|ui| {
@@ -597,9 +598,12 @@ impl App {
         });
         ui.add_space(8.0);
         let mut acts = Vec::new();
+        let mut drafts = std::mem::take(&mut self.panel.wide.drafts);
+        let mut rows = comments::Rows { panel: &self.panel, video: &video.id, signed_in: self.signed_in(), drafts: &mut drafts, acts: &mut acts };
         for c in &self.panel.comments.items {
-            lazily(ui, &c.id, |ui| comment(ui, c, &self.panel, 32.0, &mut acts));
+            lazily(ui, &c.id, |ui| rows.comment(ui, c, 32.0));
         }
+        self.panel.wide.drafts = drafts;
         let t = &self.panel.comments;
         if let Some(e) = &t.error {
             if failed(ui, e) {
@@ -975,83 +979,3 @@ fn find_comment<'a>(panel: &'a Panel, id: &str) -> Option<&'a Comment> {
     panel.comments.items.iter().chain(panel.replies.values().flat_map(|t| &t.items)).find(|c| c.id == id)
 }
 
-/// A comment, its picture `size` across, and the replies to it when they are open.
-fn comment(ui: &mut Ui, c: &Comment, panel: &Panel, size: f32, acts: &mut Vec<Act>) {
-    let g = Glass::of(ui);
-    let channel = |acts: &mut Vec<Act>| acts.push(Act::Go(Go::Channel { id: c.channel_id.clone(), name: c.author.trim_start_matches('@').to_owned() }));
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        let (at, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-        avatar(ui, &c.avatar, c.author.trim_start_matches('@'), at.center(), size);
-        if named(resp, &c.author).clicked() {
-            channel(acts);
-        }
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            if !c.pinned.is_empty() {
-                ui.label(RichText::new(&c.pinned).color(g.weak).size(12.5));
-            }
-            // The name, and the time after it.
-            let time = ui.painter().layout_no_wrap(c.time.clone(), FontId::proportional(12.5), g.weak);
-            let pill = if c.creator { 8.0 } else { 0.0 };
-            let name = one_line(ui, &c.author, glass::semibold(13.0), g.text, ui.available_width() - time.size().x - 8.0 - 2.0 * pill);
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-            let tag = Rect::from_min_size(row.min, vec2(name.size().x + 2.0 * pill, 18.0));
-            if c.creator {
-                ui.painter().rect_filled(tag.expand2(vec2(0.0, 1.0)), 10.0, g.hov);
-            }
-            let resp = named(ui.interact(tag, ui.scope_id().with("author"), Sense::click()), &c.author);
-            ui.painter().galley(pos2(tag.left() + pill, tag.center().y - name.size().y / 2.0), name, g.text);
-            ui.painter().galley(pos2(tag.right() + 8.0, tag.center().y - time.size().y / 2.0), time, g.weak);
-            if resp.clicked() {
-                channel(acts);
-            }
-            let whole = panel.open.contains(&c.id);
-            let (go, cut) = rich(ui, &c.text, 14.0, if whole { usize::MAX } else { 4 });
-            acts.extend(go.map(Act::Go));
-            if (cut || whole) && quiet(ui, if whole { "Show less" } else { "Read more" }).clicked() {
-                acts.push(Act::More(c.id.clone()));
-            }
-            let open = panel.replies_open.contains(&c.id);
-            ui.horizontal(|ui| {
-                ui.set_height(24.0);
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (at, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
-                paint_icon(ui, icon::LIKE, at.center(), 15.0, g.weak);
-                ui.label(RichText::new(if c.likes == "0" { "" } else { &c.likes }).color(g.weak).size(12.5));
-                if !c.heart.is_empty() {
-                    ui.add_space(8.0);
-                    let (at, resp) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
-                    paint_icon(ui, icon::HEART, at.center(), 15.0, Color32::from_rgb(0xF2, 0x3F, 0x4B));
-                    resp.on_hover_text(&c.heart);
-                }
-                if c.replies.is_some() {
-                    ui.add_space(10.0);
-                    let label = match (open, c.reply_count.as_str()) {
-                        (true, _) => "Hide replies".to_owned(),
-                        (_, "1") => "1 reply".to_owned(),
-                        (_, n) => format!("{n} replies"),
-                    };
-                    if quiet(ui, &label).clicked() {
-                        acts.push(Act::Replies(c.id.clone()));
-                    }
-                }
-            });
-            let Some(t) = panel.replies.get(&c.id).filter(|_| open) else { return };
-            ui.add_space(6.0);
-            for r in &t.items {
-                ui.push_id(&r.id, |ui| comment(ui, r, panel, 24.0, acts));
-            }
-            if t.loading {
-                comment_bones(ui, 24.0);
-            } else if let Some(e) = &t.error {
-                if failed(ui, e) {
-                    acts.push(Act::Load(Some(c.id.clone())));
-                }
-            } else if t.cont.is_some() && quiet(ui, "Show more replies").clicked() {
-                acts.push(Act::Load(Some(c.id.clone())));
-            }
-        });
-    });
-    ui.add_space(if size < 32.0 { 2.0 } else { 6.0 });
-}
