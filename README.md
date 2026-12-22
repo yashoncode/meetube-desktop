@@ -1,6 +1,4 @@
-<p align="center"><a href="https://github.com/yashoncode/meetube-desktop/releases"><img src="assets/icon.png" width="128" alt="MeeTube Desktop icon"></a></p>
-
-<h1 align="center">MeeTube Desktop</h1>
+<h3><a href="https://github.com/yashoncode/meetube-desktop/releases"><img src=".github/assets/hero.webp" width="100%" alt="MeeTube Desktop. Just press play. Now on your PC. Windows, Linux and Mac."></a></h3>
 
 <p align="center">YouTube on your computer, as a light native app. No ads.</p>
 
@@ -15,17 +13,13 @@
 
 <p align="center"><a href="https://github.com/yashoncode/meetube">Android phones</a> &nbsp;·&nbsp; <a href="https://github.com/yashoncode/meetube-tv">Android TV</a> &nbsp;·&nbsp; <a href="https://t.me/meetubecommunity">Telegram</a> &nbsp;·&nbsp; <a href="#every-feature">Every feature</a> &nbsp;·&nbsp; <a href="#support-meetube">Support</a></p>
 
-<p><img src=".github/assets/watch.webp" width="100%" alt="A video playing in MeeTube Desktop, with the window glowing in its colours and up next beside it"></p>
+<p><img src=".github/assets/watch.webp" width="100%" alt="No ads. Just the video. Sponsors skipped, dislikes back, up to 4K."></p>
 
-<p align="center"><b>Watch.</b> No ads, up to 4K. Sponsors skipped, dislikes back.</p>
+<p><img src=".github/assets/browse.webp" width="100%" alt="Point at it. It plays. Rest on any video for a preview."></p>
 
-<p><img src=".github/assets/home.webp" width="100%" alt="Home in MeeTube Desktop, with topics, videos watched lately and videos for you"></p>
+<p><img src=".github/assets/swipe.webp" width="100%" alt="Shorts, made tall. The next one starts at once, and the glow follows the video."></p>
 
-<p align="center"><b>Browse.</b> Rest the pointer on a video and it plays right there.</p>
-
-<p><img src=".github/assets/channel.webp" width="100%" alt="A channel's page in MeeTube Desktop"></p>
-
-<p align="center"><b>Follow.</b> Every tab of a channel, pinned to your sidebar.</p>
+<p><img src=".github/assets/remote.webp" width="100%" alt="Your phone is the remote. Pick it on the phone, and it plays on the PC, like a TV."></p>
 
 <h3 id="which-file-do-i-pick">Which file do I pick?</h3>
 
