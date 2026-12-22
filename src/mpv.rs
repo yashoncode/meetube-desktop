@@ -12,7 +12,7 @@ use eframe::glow::{self, HasContext};
 const LIB: &[&str] = &["libmpv-2.dll"];
 #[cfg(target_os = "macos")]
 /// The one in the app, or Homebrew's.
-const LIB: &[&str] = &["@executable_path/../Frameworks/libmpv.2.dylib", "/opt/homebrew/lib/libmpv.2.dylib", "libmpv.2.dylib"];
+const LIB: &[&str] = &["@executable_path/../Frameworks/libmpv.2.dylib", "/opt/homebrew/lib/libmpv.2.dylib", "/usr/local/lib/libmpv.2.dylib", "libmpv.2.dylib"];
 #[cfg(all(unix, not(target_os = "macos")))]
 const LIB: &[&str] = &["libmpv.so.2"];
 

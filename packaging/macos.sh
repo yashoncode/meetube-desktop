@@ -4,7 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
-name=MeeTube-$version-macos-$(uname -m)
+# It runs on this macOS and later: Homebrew's libraries are made for it.
+macos=$(sw_vers -productVersion | cut -d. -f1)
+name=MeeTube-$version-macos$macos-$(uname -m)
 dist=target/dist
 app=$dist/image/MeeTube.app/Contents
 rm -rf "$dist"
@@ -43,7 +45,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
-<key>LSMinimumSystemVersion</key><string>$(sw_vers -productVersion | cut -d. -f1).0</string>
+<key>LSMinimumSystemVersion</key><string>$macos.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

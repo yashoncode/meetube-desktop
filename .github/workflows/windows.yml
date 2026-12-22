@@ -32,6 +32,10 @@ jobs:
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" <(tr -d '\r' < Cargo.toml)
       - run: rustup toolchain install $RUST --profile minimal --component clippy && rustup default $RUST
         shell: bash
+      # Only main's is seen by later tags: a run by hand on main, within the week before a release, makes it faster.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: packaging/windows.ps1 -Installer

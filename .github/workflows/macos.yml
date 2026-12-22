@@ -1,3 +1,4 @@
+# `mac-v<version>` builds for the Mac alone, onto the release v<version>.
 # Only by hand (Run workflow), or when the owner pushes a version tag. Apart from the other systems':
 # one that waits for a machine holds up none of them.
 name: macOS
@@ -5,7 +6,7 @@ name: macOS
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    tags: ['v*', 'mac-v*']
 
 permissions:
   contents: read
@@ -20,7 +21,12 @@ env:
 jobs:
   package:
     if: github.actor == github.repository_owner
-    runs-on: macos-15
+    # GitHub gives up on a job that finds no free Mac for 15 minutes: of three kinds one may be free.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,16 +35,20 @@ jobs:
       - name: The tag is the version in Cargo.toml
         if: github.ref_type == 'tag'
         shell: bash
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" <(tr -d '\r' < Cargo.toml)
+        run: grep -qx "version = \"${GITHUB_REF_NAME#*v}\"" <(tr -d '\r' < Cargo.toml)
       - run: rustup toolchain install $RUST --profile minimal --component clippy && rustup default $RUST
         shell: bash
+      # Only main's is seen by later tags: a run by hand on main, within the week before a release, makes it faster.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: bash packaging/macos.sh
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos
+          name: ${{ matrix.os }}
           path: |
             target/dist/*.dmg
             target/dist/*.sha256
@@ -47,7 +57,8 @@ jobs:
   # Onto the tag's release, which the first of the systems to get here makes: a beta, out at once, before 1.0;
   # after it a draft.
   release:
-    if: github.ref_type == 'tag'
+    # With those that were built.
+    if: ${{ !cancelled() && github.ref_type == 'tag' }}
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -56,16 +67,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: macos
+          pattern: macos-*
+          merge-multiple: true
           path: dist
       - run: |
-          case "$GITHUB_REF_NAME" in
+          tag=${GITHUB_REF_NAME#mac-}
+          case "$tag" in
             v0.*) kind=--prerelease beta=" Beta" ;;
             *) kind=--draft beta= ;;
           esac
           # Another system's may have made it a moment ago.
-          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" $kind --verify-tag --generate-notes --title "MeeTube Desktop ${GITHUB_REF_NAME#v}$beta" || sleep 5
-          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          gh release view "$tag" || gh release create "$tag" $kind --verify-tag --generate-notes --title "MeeTube Desktop ${tag#v}$beta" || sleep 5
+          gh release upload "$tag" dist/* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
