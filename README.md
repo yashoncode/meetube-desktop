@@ -15,29 +15,19 @@
 
 <p align="center"><a href="https://github.com/yashoncode/meetube">Android phones</a> &nbsp;·&nbsp; <a href="https://github.com/yashoncode/meetube-tv">Android TV</a> &nbsp;·&nbsp; <a href="https://t.me/meetubecommunity">Telegram</a> &nbsp;·&nbsp; <a href="#every-feature">Every feature</a> &nbsp;·&nbsp; <a href="#support-meetube">Support</a></p>
 
-### Watch
+<p><img src=".github/assets/watch.webp" width="100%" alt="A video playing in MeeTube Desktop, with the window glowing in its colours and up next beside it"></p>
 
-No ads, just the video. Up to 4K, decoded on your graphics card. Sponsors skipped, dislikes back, and it goes on where you left off.
+<p align="center"><b>Watch.</b> No ads, up to 4K. Sponsors skipped, dislikes back.</p>
 
-### Browse
+<p><img src=".github/assets/home.webp" width="100%" alt="Home in MeeTube Desktop, with topics, videos watched lately and videos for you"></p>
 
-Rest the pointer on a card and it plays right there. Keep a video going in a corner, or in a small window on top of everything else.
+<p align="center"><b>Browse.</b> Rest the pointer on a video and it plays right there.</p>
 
-### Swipe
+<p><img src=".github/assets/channel.webp" width="100%" alt="A channel's page in MeeTube Desktop"></p>
 
-Shorts in a tall player of their own, one after the other, and the glow follows the video.
-
-### Listen
-
-An equalizer, a profile for your headphones, volume boost and spatial sound. Audio only, when you don't need the picture.
-
-### Make it yours
-
-Light, dark or pure black. Any accent colour, or the one of the video playing. Pick the icon, the font and the size of the cards.
+<p align="center"><b>Follow.</b> Every tab of a channel, pinned to your sidebar.</p>
 
 <h3 id="which-file-do-i-pick">Which file do I pick?</h3>
-
-Everything is on the [releases page](https://github.com/yashoncode/meetube-desktop/releases).
 
 | Your computer | File |
 |:--|:--|
@@ -46,7 +36,7 @@ Everything is on the [releases page](https://github.com/yashoncode/meetube-deskt
 | Linux, 64 bit (x86_64) | `MeeTube-…-linux-x86_64.tar.gz` |
 | Mac with Apple silicon, macOS 15 or later | `MeeTube-…-macos-arm64.dmg` |
 
-This is a beta. **Linux and macOS are new and little tried, and signing in works only on Windows for now.** Without signing in you can still search and watch, and your history and Watch later stay on your computer.
+This is a beta. Linux and macOS are little tried, and **signing in works only on Windows for now.**
 
 <details>
 <summary><b>How to install it</b></summary>
@@ -77,15 +67,9 @@ The app doesn't announce betas. New ones are on the releases page and on [Telegr
 
 <h3 id="phone-and-tv">On your phone and TV too</h3>
 
-- **[MeeTube](https://github.com/yashoncode/meetube)**: YouTube and music in one app, for Android phones.
-- **[MeeTube TV](https://github.com/yashoncode/meetube-tv)**: made for the couch, for Android TV and Google TV.
+[MeeTube](https://github.com/yashoncode/meetube) for Android phones, [MeeTube TV](https://github.com/yashoncode/meetube-tv) for the couch.
 
-**Your phone can use this app as a TV.** Pick videos on the phone, and they play on the computer:
-
-1. On the PC: Settings > Phone > Link a phone. It shows a code.
-2. On the phone, in MeeTube: Settings > Link with TV code. Type the code.
-
-The YouTube app can do it too: Settings > Watch on TV > Enter TV code.
+**Use your phone as the remote:** on the PC, Settings > Phone > Link a phone. On the phone, Settings > Link with TV code.
 
 <h3 id="meetube-tv"><a href="https://github.com/yashoncode/meetube-tv"><img src="https://raw.githubusercontent.com/yashoncode/meetube/HEAD/.github/assets/meetube/readme/tv.webp" width="100%" alt="Now on the big screen. MeeTube TV, for Android TV and Google TV. Same glass, made for the couch. Get MeeTube TV."></a></h3>
 
