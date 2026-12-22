@@ -1,7 +1,7 @@
-//! The window: a glass top bar and side rail over a soft backdrop, the pages, the player and
-//! the mini player that keeps playing while you browse.
+//! The window: the rail, the top row and the pages in flat panels over the tinted window, and
+//! what they load. The player and the watch page are in the modules below.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -11,14 +11,32 @@ use eframe::glow;
 use egui::text::LayoutJob;
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
-use crate::glass::{self, Glass, OVER_VIDEO, icon};
+use crate::glass::{self, GAP, Glass, INK, Icon, icon, named, paint_icon};
+use crate::loader;
 use crate::mpv;
-use crate::yt::{self, Comment, Segment, Streams, THUMB_UV, Video, Watch, Yt};
+use crate::yt::{self, Kind, Segment, Streams, THUMB_UV, Video, Watch, Yt};
+use crate::yt_browse;
+use crate::yt_player::{Board, Chapter};
+
+mod account;
+mod browse;
+mod customize;
+mod extras;
+mod player;
+mod queue;
+mod sound;
+mod watch;
 
 const TOPICS: [&str; 8] = ["Music", "Gaming", "News", "Live", "Sports", "Podcasts", "Comedy", "Tech"];
 const FOR_YOU: &str = "For you";
-const CARD_MIN: f32 = 290.0;
-const GAP: f32 = 18.0;
+/// Between cards.
+const CARD_GAP: f32 = 24.0;
+/// Under a card's picture.
+const CARD_TEXT: f32 = 74.0;
+/// From a panel's sides to what is in it.
+const PAD: f32 = 24.0;
+/// Ambient mode's speeds: every how many seconds it looks at the video.
+const AMBIENT: [(&str, f64); 4] = [("Instant", 0.1), ("Fast", 0.5), ("Normal", 2.0), ("Slow", 4.0)];
 const HISTORY_MAX: usize = 300;
 const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 /// Stream URLs last about six hours; a fetched set is used for less than that.
@@ -29,26 +47,45 @@ enum Page {
     Home,
     Search(String),
     Watch(Video),
+    /// One of the Shorts of the list it was opened from.
+    Short(Video),
+    /// `id` may be an "@handle".
     Channel { id: String, name: String },
+    Playlist { id: String, title: String },
     Saved,
     History,
+    /// One of the account's lists: its name, and what YouTube calls it.
+    Feed(&'static str, &'static str),
     Settings,
 }
 
 enum Msg {
     List { key: u64, append: bool, page: anyhow::Result<yt::Page> },
-    Channel { key: u64, channel: anyhow::Result<yt::Channel> },
+    /// A channel or a playlist, or more of one.
+    Browse { key: u64, got: anyhow::Result<browse::Got> },
+    /// What the search field offers for what was typed.
+    Suggest(String, Vec<String>),
     Watch(String, anyhow::Result<Watch>),
     Streams(String, anyhow::Result<Streams>),
     /// The HLS streams to go on from `f64` seconds with.
     Hls(String, f64, anyhow::Result<Streams>),
-    Comments { id: String, append: bool, page: anyhow::Result<(Vec<Comment>, Option<String>)> },
+    /// Comments, the transcript or live chat, for the watch page of a video.
+    Panel(String, watch::Got),
     Segments(String, Vec<Segment>),
     Votes(String, (u64, u64)),
-    Ambient(String, egui::ColorImage),
+    Chapters(String, Vec<Chapter>),
+    Board(String, Option<Board>),
+    /// A video's picture, a few pixels' worth (none: it failed).
+    Wash(String, Option<egui::ColorImage>),
+    /// The sign-in window closed, with the session's cookies unless it was given up.
+    SignedIn(anyhow::Result<Option<String>>),
+    Account(anyhow::Result<yt::Account>),
+    Later(Vec<Video>),
+    /// A like, a subscription or a save about this video got to YouTube, or didn't.
+    Changed(String, anyhow::Result<()>),
 }
 
-/// The list Home, Search or a channel shows, and where it got to.
+/// The list Home, Search, a channel or a playlist shows, and where it got to.
 #[derive(Default)]
 struct List {
     key: u64,
@@ -58,34 +95,45 @@ struct List {
     browse: bool,
     loading: bool,
     error: Option<String>,
-}
-
-struct ChannelHead {
-    title: String,
-    avatar: String,
-    banner: String,
-    meta: String,
-}
-
-#[derive(Default)]
-struct Comments {
-    id: String,
-    items: Vec<Comment>,
-    cont: Option<String>,
-    loading: bool,
+    /// The key it began with: a channel's other tabs keep the place on the page.
+    top: u64,
+    /// A search's.
+    filters: yt_browse::Filters,
+    /// The Shorts a search found, kept out of `items`.
+    shorts: yt_browse::Shelf,
+    channel: Option<yt_browse::Channel>,
+    about: Option<yt_browse::About>,
+    sort: usize,
+    /// Typed in the channel's own search field, and whether `items` are what it found.
+    find: String,
+    found: bool,
+    playlist: Option<yt_browse::Playlist>,
 }
 
 /// The video playing (on the watch page, or in the mini player).
 struct Now {
     video: Video,
     height: u32,
+    /// The quality picked in the player, for this video only.
+    picked: Option<u32>,
     segments: Vec<Segment>,
     skipped: HashSet<usize>,
     /// "Skipped sponsor", and when it was said.
     toast: Option<(String, f64)>,
     ended: bool,
+    /// Its picture's colours; the last video's until its own are in.
+    wash: Option<egui::ColorImage>,
     /// The decoder it got is in the log, once.
     logged: bool,
+    chapters: Vec<Chapter>,
+    /// The seek bar's frames: asked for when it is first pointed at.
+    board: Option<Option<Board>>,
+}
+
+impl Now {
+    fn new(video: Video) -> Self {
+        Self { video, height: 0, picked: None, segments: Vec::new(), skipped: HashSet::new(), toast: None, ended: false, wash: None, logged: false, chapters: Vec::new(), board: None }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -98,16 +146,32 @@ struct Settings {
     autoplay: bool,
     sponsorblock: bool,
     captions: bool,
+    /// The captions last picked, by name.
+    caption: String,
     /// 0 follows the system, 1 dark, 2 light.
     theme: usize,
+    /// The accent picked, and used when a video gives none.
     accent: [u8; 3],
+    accent_from_video: bool,
+    /// The window glows in the colours of the card under the pointer, and of the video being watched.
+    card_glow: bool,
+    ambient: bool,
+    /// How closely it follows the video: an index of `AMBIENT`.
+    ambient_speed: usize,
     /// The watch page's player the full width of the window.
     cinema: bool,
+    /// The rail with names and channels, not just icons.
+    rail_open: bool,
+    /// Where the mini player sits: bit 0 right, bit 1 bottom.
+    mini_corner: u8,
+    /// Customization.
+    look: customize::Look,
+    sound: crate::sound::Sound,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, sponsorblock: true, captions: false, theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false }
+        Self { volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, sponsorblock: true, captions: false, caption: String::new(), theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false, accent_from_video: true, rail_open: false, mini_corner: 3, card_glow: true, ambient: true, ambient_speed: 1, look: Default::default(), sound: Default::default() }
     }
 }
 
@@ -122,94 +186,168 @@ pub struct App {
     chip: String,
     list: List,
     list_page: Option<Page>,
-    channel: Option<ChannelHead>,
+    /// The lists of pages left, for Back.
+    kept: Vec<(Page, Instant, List)>,
+    suggest: browse::Suggest,
+    recent: Vec<String>,
+    filters_open: bool,
     next_key: u64,
     /// What the watch page and the prefetch on hover fetched, by video.
     watches: HashMap<String, Result<Watch, String>>,
     streams: HashMap<String, (Instant, Result<Streams, String>)>,
     fetching: HashSet<String>,
     votes: HashMap<String, (u64, u64)>,
-    comments: Comments,
-    ambient: Option<(String, egui::TextureHandle)>,
-    /// The hovered card's colours, apart from the playing video's so neither evicts the other.
-    hover_ambient: Option<(String, egui::TextureHandle)>,
-    /// The pointer was on a list's card last frame: the hover tint shows.
-    card_hovered: bool,
+    panel: watch::Panel,
+    /// The colours of the cards hovered, by video (none: they couldn't be had).
+    washes: HashMap<String, Option<egui::ColorImage>>,
+    /// The card the window glows from, and when the pointer was last on it.
+    glow: Option<(String, f64)>,
+    /// The colours of the video being watched, when they were read, and where it was drawn.
+    ambient: Option<egui::ColorImage>,
+    ambient_at: f64,
+    video_rect: Rect,
+    backdrop: glass::Backdrop,
     /// The card under the pointer, and since when: held a moment, its video is fetched.
     hover: Option<(String, f64)>,
+    /// When "Clear all" was first clicked: it asks for a second click.
+    clearing: Option<f64>,
     /// The page drawn last frame.
     shown: Option<Page>,
     player: Option<Result<mpv::Player, String>>,
     now: Option<Now>,
+    /// The video to go on with in the mini player, once its streams are here.
+    upcoming: Option<Video>,
     fullscreen: bool,
-    description_open: bool,
+    side_tab: usize,
     pointer_moved: f64,
     history: Vec<Video>,
     saved: Vec<Video>,
+    /// The channels pinned to the rail, in its order, as a video of each.
+    glide: extras::Glide,
+    pinned: Vec<Video>,
     settings: Settings,
+    account: Option<yt::Account>,
+    signing_in: bool,
+    later: Vec<Video>,
+    /// Something to tell, and since when.
+    notice: Option<(String, f64)>,
+    /// Played before the related video.
+    queue: VecDeque<Video>,
+    /// What played before this video, the last one last.
+    before: Vec<Video>,
+    /// Where videos were left, the newest first.
+    left: Vec<queue::Left>,
+    /// Said over the video, and when: volume, speed, seeks.
+    flash: Option<extras::Flash>,
+    keys_open: bool,
+    stats: bool,
+    sleep: Option<extras::Sleep>,
+    /// The window is only the video, small and on top.
+    pip: bool,
+    normal: Option<extras::Normal>,
+    sound: sound::SoundUi,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> Self {
         let ctx = cc.egui_ctx.clone();
         egui_extras::install_image_loaders(&ctx);
-        glass::fonts(&ctx);
         let (tx, rx) = channel();
         let get = |key: &str| cc.storage.and_then(|s| s.get_string(key));
         let history: Vec<Video> = get("history").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let saved: Vec<Video> = get("saved").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let settings: Settings = get("settings").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let recent: Vec<String> = get("recent").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let yt = Yt::new();
         tokio::spawn({
             let yt = yt.clone();
             async move { yt.warm().await }
         });
-        let app = Self {
+        let chip = if history.is_empty() && !yt.session.signed_in() { TOPICS[0] } else { FOR_YOU }.to_owned();
+        let mut app = Self {
             yt,
             ctx,
             gl: cc.gl.clone(),
             tx,
             rx,
-            // `meetube <link or id>` opens that video.
-            pages: std::iter::once(Page::Home).chain(std::env::args().nth(1).and_then(|a| video_id(&a)).map(|id| Page::Watch(Video { id, ..Default::default() }))).collect(),
+            // `meetube <link or id>` opens that video, channel or playlist; other words are searched for.
+            pages: std::iter::once(Page::Home).chain(std::env::args().nth(1).map(|a| video_id(&a).map_or_else(|| browse::target(&a), |id| Page::Watch(Video { id, ..Default::default() })))).collect(),
             query: String::new(),
-            chip: if history.is_empty() { TOPICS[0] } else { FOR_YOU }.to_owned(),
+            chip,
             list: List::default(),
             list_page: None,
-            channel: None,
+            kept: Vec::new(),
+            suggest: Default::default(),
+            recent,
+            filters_open: false,
             next_key: 0,
             watches: HashMap::new(),
             streams: HashMap::new(),
             fetching: HashSet::new(),
             votes: HashMap::new(),
-            comments: Comments::default(),
+            panel: Default::default(),
+            washes: HashMap::new(),
+            glow: None,
             ambient: None,
-            hover_ambient: None,
-            card_hovered: false,
+            ambient_at: 0.0,
+            video_rect: Rect::NOTHING,
+            backdrop: Default::default(),
             hover: None,
+            clearing: None,
             shown: None,
             player: None,
             now: None,
+            upcoming: None,
             fullscreen: false,
-            description_open: false,
+            side_tab: 0,
             pointer_moved: 0.0,
             history,
             saved,
+            glide: Default::default(),
+            pinned: get("pinned").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             settings,
+            account: None,
+            signing_in: false,
+            later: Vec::new(),
+            notice: None,
+            queue: VecDeque::new(),
+            before: Vec::new(),
+            left: get("left").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+            flash: None,
+            keys_open: false,
+            stats: false,
+            sleep: None,
+            pip: false,
+            normal: None,
+            sound: Default::default(),
         };
-        app.apply_theme();
+        app.apply_look();
+        app.apply_fonts();
+        // Closed in full screen, the window is restored to it.
+        app.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        if app.signed_in() {
+            app.load_account();
+        }
         app
     }
 
     /// The theme and the accent, as Settings has them.
     fn apply_theme(&self) {
-        glass::set_accent(self.settings.accent);
+        self.apply_accent();
         glass::style(&self.ctx);
         self.ctx.set_theme(match self.settings.theme {
             1 => egui::ThemePreference::Dark,
             2 => egui::ThemePreference::Light,
             _ => egui::ThemePreference::System,
         });
+    }
+
+    /// The accent from the video playing, or the one picked.
+    fn apply_accent(&self) {
+        let tint = self.now.as_ref().filter(|_| self.settings.accent_from_video).and_then(|n| glass::vivid(n.wash.as_ref()?));
+        if glass::set_accent(tint.unwrap_or(self.settings.accent)) {
+            glass::style(&self.ctx);
+        }
     }
 
     fn page(&self) -> Page {
@@ -241,6 +379,16 @@ impl App {
         }
     }
 
+    /// Off the watch page, to the page before it; the video goes on in the mini player.
+    fn leave_watch(&mut self) {
+        if self.fullscreen {
+            self.set_fullscreen(false);
+        }
+        while self.pages.len() > 1 && matches!(self.pages.last(), Some(Page::Watch(_) | Page::Short(_))) {
+            self.pages.pop();
+        }
+    }
+
     fn spawn(&self, fut: impl Future<Output = Msg> + Send + 'static) {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         tokio::spawn(async move {
@@ -251,7 +399,7 @@ impl App {
 
     fn chips(&self) -> Vec<&'static str> {
         let mut c = TOPICS.to_vec();
-        if !self.history.is_empty() {
+        if !self.history.is_empty() || self.signed_in() {
             c.insert(0, FOR_YOU);
         }
         c
@@ -263,14 +411,28 @@ impl App {
     fn reload(&mut self) {
         self.next_key += 1;
         let key = self.next_key;
-        self.list = List { key, loading: true, ..Default::default() };
+        self.list = List { key, top: key, loading: true, filters: self.list.filters, ..Default::default() };
         let yt = self.yt.clone();
         match self.page() {
-            Page::Search(q) => self.spawn(async move { Msg::List { key, append: false, page: yt.search(&q, None, None).await } }),
+            Page::Search(q) => {
+                let filters = self.list.filters;
+                self.spawn(async move { Msg::List { key, append: false, page: yt.find(&q, filters, None).await } });
+            }
             Page::Channel { id, .. } => {
-                self.channel = None;
                 self.list.browse = true;
-                self.spawn(async move { Msg::Channel { key, channel: yt.channel(&id).await } });
+                self.load_channel(id, String::new(), None);
+            }
+            Page::Playlist { id, .. } => {
+                self.list.browse = true;
+                self.load_playlist(id);
+            }
+            Page::Home if self.chip == FOR_YOU && self.signed_in() => {
+                self.list.browse = true;
+                self.spawn(async move { Msg::List { key, append: false, page: yt.feed("FEwhat_to_watch").await } });
+            }
+            Page::Feed(_, id) => {
+                self.list.browse = true;
+                self.spawn(async move { Msg::List { key, append: false, page: yt.feed(id).await } });
             }
             Page::Home if self.chip == FOR_YOU => {
                 let seeds: Vec<String> = self.history.iter().take(4).map(|v| v.id.clone()).collect();
@@ -302,7 +464,7 @@ impl App {
                             None => false,
                         });
                     }
-                    let page = if items.is_empty() { Err(anyhow::anyhow!("Nothing to suggest yet")) } else { Ok(yt::Page { items, cont: None }) };
+                    let page = if items.is_empty() { Err(anyhow::anyhow!("Couldn't reach YouTube. Check the connection.")) } else { Ok(yt::Page { items, cont: None }) };
                     Msg::List { key, append: false, page }
                 });
             }
@@ -315,11 +477,11 @@ impl App {
     }
 
     fn load_more(&mut self) {
-        let Some(cont) = self.list.cont.take() else { return };
+        let Some(cont) = self.list.cont.clone() else { return };
         self.list.loading = true;
         let (yt, key, browse) = (self.yt.clone(), self.list.key, self.list.browse);
         self.spawn(async move {
-            let page = if browse { yt.browse_more(&cont).await } else { yt.search("", None, Some(&cont)).await };
+            let page = if browse { yt.browse_more(&cont).await } else { yt.find("", Default::default(), Some(&cont)).await };
             Msg::List { key, append: true, page }
         });
     }
@@ -330,33 +492,25 @@ impl App {
             let (yt, id) = (self.yt.clone(), id.to_owned());
             self.spawn(async move { Msg::Watch(id.clone(), yt.watch(&id).await) });
         }
-        let fresh = self.streams.get(id).is_some_and(|(at, s)| s.is_ok() && at.elapsed() < STREAMS_FRESH);
+        // One that failed is asked again after a while, not on every frame.
+        let fresh = self.streams.get(id).is_some_and(|(at, s)| at.elapsed() < if s.is_ok() { STREAMS_FRESH } else { Duration::from_secs(15) });
         if !fresh && self.fetching.insert(format!("s{id}")) {
             let (yt, id) = (self.yt.clone(), id.to_owned());
             self.spawn(async move { Msg::Streams(id.clone(), yt.streams(&id).await) });
         }
     }
 
-    fn load_comments(&mut self, id: &str) {
-        let first = self.comments.id != id;
-        if first {
-            self.comments = Comments { id: id.to_owned(), cont: self.watches.get(id).and_then(|w| w.as_ref().ok()).and_then(|w| w.comments.clone()), ..Default::default() };
-        }
-        let Some(token) = self.comments.cont.take() else { return };
-        self.comments.loading = true;
-        let (yt, id) = (self.yt.clone(), id.to_owned());
-        self.spawn(async move { Msg::Comments { page: yt.comments(&token).await, id, append: !first } });
-    }
-
     /// Plays `video` from `at`, once its streams are here.
     fn play(&mut self, video: &Video, at: f64) {
+        let at = if at > 0.0 { at } else { self.resume_at(&video.id) };
         let Some((_, Ok(streams))) = self.streams.get(&video.id) else { return };
+        let audio = self.audio_url(&video.id, streams).to_owned();
         let Some(Ok(player)) = &mut self.player else { return };
-        let Some(v) = streams.pick(self.settings.max_height) else { return };
-        player.load(&v.url, &streams.audio_url, at);
+        let Some(v) = streams.pick(self.now.as_ref().filter(|n| n.video.id == video.id).and_then(|n| n.picked).unwrap_or(self.settings.max_height)) else { return };
+        player.load(&v.url, &audio, at);
         player.set_paused(false);
         if self.settings.captions
-            && let Some(c) = pick_caption(streams)
+            && let Some(c) = pick_caption(streams, &self.settings.caption)
         {
             player.add_subtitle(&c.url, &c.name);
         }
@@ -364,9 +518,20 @@ impl App {
         let same = self.now.as_ref().is_some_and(|n| n.video.id == video.id);
         if !same {
             let video = self.watches.get(&video.id).and_then(|w| w.as_ref().ok()).map_or_else(|| video.clone(), |w| filled(video, w));
-            self.now = Some(Now { video: video.clone(), height, segments: Vec::new(), skipped: HashSet::new(), toast: None, ended: false, logged: false });
+            player.set_loop(false);
+            let old = self.now.take();
+            let wash = old.as_ref().and_then(|n| n.wash.clone());
+            if let Some(o) = old {
+                self.passed(o.video, &video.id);
+            }
+            self.ambient = None;
+            self.now = Some(Now { height, wash, ..Now::new(video.clone()) });
             self.remember(&video);
             let id = video.id.clone();
+            self.spawn({
+                let (yt, id) = (self.yt.clone(), id.clone());
+                async move { Msg::Chapters(id.clone(), yt.chapters(&id).await.inspect_err(|e| log::warn!("{id}: chapters: {e:#}")).unwrap_or_default()) }
+            });
             if self.settings.sponsorblock {
                 let (yt, id) = (self.yt.clone(), id.clone());
                 self.spawn(async move { Msg::Segments(id.clone(), yt.segments(&id).await.unwrap_or_default()) });
@@ -375,15 +540,19 @@ impl App {
                 let (yt, id) = (self.yt.clone(), id.clone());
                 self.spawn(async move { Msg::Votes(id.clone(), yt.votes(&id).await.unwrap_or_default()) });
             }
-            let http = self.yt.http.clone();
-            self.spawn(async move {
-                let img = ambient(&http, &id).await.unwrap_or_else(|_| egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]));
-                Msg::Ambient(id, img)
-            });
+            self.fetch_wash(id);
         } else if let Some(n) = &mut self.now {
             n.height = height;
             n.ended = false;
         }
+        self.apply_audio();
+    }
+
+    fn fetch_wash(&self, id: String) {
+        let http = self.yt.http.clone();
+        self.spawn(async move {
+            Msg::Wash(id.clone(), ambient(&http, &id).await.ok())
+        });
     }
 
     fn remember(&mut self, v: &Video) {
@@ -398,7 +567,8 @@ impl App {
             p.stop();
         }
         self.now = None;
-        self.ambient = None;
+        self.upcoming = None;
+        self.apply_accent();
     }
 
     /// Results that came in, and the loads the page shown needs.
@@ -409,19 +579,11 @@ impl App {
                     self.list.loading = false;
                     match page {
                         Ok(p) => self.append(p, append),
-                        Err(e) => self.list.error = Some(format!("{e:#}")),
+                        Err(e) => self.list.error = Some(browse::why(&e)),
                     }
                 }
-                Msg::Channel { key, channel } if key == self.list.key => {
-                    self.list.loading = false;
-                    match channel {
-                        Ok(c) => {
-                            self.channel = Some(ChannelHead { title: c.title, avatar: c.avatar, banner: c.banner, meta: c.meta.join("  ·  ") });
-                            self.append(c.videos, false);
-                        }
-                        Err(e) => self.list.error = Some(format!("{e:#}")),
-                    }
-                }
+                Msg::Browse { key, got } if key == self.list.key => self.got(got),
+                Msg::Suggest(of, items) => self.suggested(of, items),
                 Msg::Watch(id, w) => {
                     self.fetching.remove(&format!("w{id}"));
                     if let Ok(w) = &w {
@@ -455,41 +617,54 @@ impl App {
                         }
                     }
                 }
-                Msg::Comments { id, append, page } if id == self.comments.id => {
-                    self.comments.loading = false;
-                    if let Ok((items, cont)) = page {
-                        if !append {
-                            self.comments.items.clear();
-                        }
-                        self.comments.items.extend(items);
-                        self.comments.cont = cont;
-                    }
-                }
+                Msg::Panel(id, got) if id == self.panel.id => self.panel.take(got),
                 Msg::Segments(id, s) => {
                     if let Some(n) = self.now.as_mut().filter(|n| n.video.id == id) {
                         n.segments = s;
                     }
                 }
+                Msg::Chapters(id, c) => {
+                    if let Some(n) = self.now.as_mut().filter(|n| n.video.id == id) {
+                        n.chapters = c;
+                    }
+                }
+                Msg::Board(id, b) => {
+                    if let Some(n) = self.now.as_mut().filter(|n| n.video.id == id) {
+                        n.board = Some(b);
+                    }
+                }
                 Msg::Votes(id, v) => {
                     self.votes.insert(id, v);
                 }
-                Msg::Ambient(id, img) => {
+                Msg::Wash(id, wash) => {
                     self.fetching.remove(&format!("a{id}"));
-                    let tex = || self.ctx.load_texture("ambient", img.clone(), egui::TextureOptions::LINEAR);
-                    if self.hover.as_ref().is_some_and(|(h, _)| *h == id) {
-                        self.hover_ambient = Some((id.clone(), tex()));
+                    if let Some(n) = self.now.as_mut().filter(|n| n.video.id == id) {
+                        n.wash = wash.clone();
+                        self.apply_accent();
                     }
-                    if self.now.as_ref().is_some_and(|n| n.video.id == id) {
-                        self.ambient = Some((id, tex()));
-                    }
+                    self.washes.insert(id, wash);
                 }
+                Msg::SignedIn(c) => self.signed_in_with(c),
+                Msg::Account(Ok(a)) => self.account = self.signed_in().then_some(a),
+                Msg::Account(Err(e)) if self.signed_in() => log::warn!("account: {e:#}"),
+                Msg::Account(Err(_)) => self.session_over(),
+                Msg::Later(v) => self.later = v,
+                Msg::Changed(id, done) => self.changed(&id, done),
                 _ => {}
             }
         }
+        self.follow_session();
         // ponytail: caches grow with what was hovered and watched; cleared wholesale at 400.
+        if self.washes.len() > 2000 {
+            self.washes.clear();
+        }
         if self.watches.len() > 400 {
             self.watches.clear();
             self.streams.clear();
+        }
+        // `meetube <link>`, started while this window was open.
+        if let Some(id) = crate::instance::link().and_then(|l| video_id(&l)) {
+            self.open(Page::Watch(Video { id, ..Default::default() }));
         }
         let page = self.page();
         // Thumbnails decoded for the page left behind are let go: memory stays flat however
@@ -499,18 +674,32 @@ impl App {
                 self.ctx.forget_all_images();
             }
             self.shown = Some(page.clone());
+            self.clearing = None;
         }
-        if matches!(page, Page::Home | Page::Search(_) | Page::Channel { .. }) && self.list_page.as_ref() != Some(&page) {
-            self.list_page = Some(page.clone());
-            self.reload();
+        if matches!(page, Page::Home | Page::Search(_) | Page::Channel { .. } | Page::Playlist { .. } | Page::Feed(..)) && self.list_page.as_ref() != Some(&page) {
+            self.enter_list(page.clone());
         }
-        if let Page::Watch(v) = &page {
+        if let Page::Watch(_) | Page::Short(_) = &page {
+            self.upcoming = None;
+        }
+        // One that can't play says why on its watch page.
+        if let Some(v) = self.upcoming.take_if(|v| matches!(self.streams.get(&v.id), Some((_, Err(_))))) {
+            self.open(Page::Watch(v));
+            return;
+        }
+        let wanted = if let Page::Watch(v) | Page::Short(v) = &page { Some(v) } else { self.upcoming.as_ref() };
+        if let Some(v) = wanted.cloned() {
             self.fetch(&v.id);
             let playing = self.now.as_ref().is_some_and(|n| n.video.id == v.id);
             if !playing && self.player.as_ref().is_some_and(|p| p.is_ok()) && matches!(self.streams.get(&v.id), Some((_, Ok(_)))) {
                 let v = v.clone();
-                self.description_open = false;
                 self.play(&v, 0.0);
+            } else if !playing
+                && let Some(Ok(p)) = &self.player
+                && !p.paused()
+            {
+                // The last one isn't heard while this one loads.
+                p.set_paused(true);
             }
         }
     }
@@ -519,7 +708,20 @@ impl App {
         if !append {
             self.list.items.clear();
         }
-        for v in p.items {
+        let shorts = self.list.browse || self.list.filters.shorts();
+        for mut v in p.items {
+            if v.kind == Kind::Short && !shorts {
+                // Home's topics are for videos.
+                if matches!(self.list_page, Some(Page::Search(_))) && !self.list.shorts.items.iter().any(|o| o.id == v.id) {
+                    self.list.shorts.title = "Shorts".into();
+                    self.list.shorts.items.push(v);
+                }
+                continue;
+            }
+            // A channel's own videos come without its name and picture.
+            if let (true, Some(c)) = (v.channel.is_empty() && matches!(v.kind, Kind::Video | Kind::Short), &self.list.channel) {
+                (v.channel, v.channel_id, v.avatar) = (c.title.clone(), c.id.clone(), c.avatar.clone());
+            }
             if !self.list.items.iter().any(|o| o.id == v.id) {
                 self.list.items.push(v);
             }
@@ -531,6 +733,9 @@ impl App {
     fn follow_playback(&mut self) {
         let (Some(Ok(player)), Some(now)) = (&mut self.player, &mut self.now) else { return };
         player.poll();
+        if player.loaded() {
+            queue::note(&mut self.left, &now.video.id, player.position(), player.duration());
+        }
         // The direct links failed: once per video, the same call's HLS takes over from there.
         if player.error.is_some()
             && let Some((_, Ok(s))) = self.streams.get_mut(&now.video.id)
@@ -544,9 +749,19 @@ impl App {
             return;
         }
         let pos = player.position();
-        if !now.logged && pos > 1.0 {
+        if !now.logged
+            && let Some(decoder) = player.get_string("hwdec-current").filter(|d| pos > 1.0 && !d.is_empty())
+        {
             now.logged = true;
-            log::info!("{}: {}p, decoder {}", now.video.id, now.height, player.get_string("hwdec-current").unwrap_or_default());
+            if self.yt.session.signed_in() {
+                let (yt, id) = (self.yt.clone(), now.video.id.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = yt.seen(&id).await {
+                        log::warn!("history: {:#}", e);
+                    }
+                });
+            }
+            log::info!("{}: {}p, decoder {}", now.video.id, now.height, decoder);
         }
         if self.settings.sponsorblock
             && let Some((i, s)) = now.segments.iter().enumerate().find(|(i, s)| pos >= s.start && pos < s.end - 0.5 && !now.skipped.contains(i))
@@ -555,15 +770,24 @@ impl App {
             now.toast = Some((format!("Skipped {}", s.category.replace("selfpromo", "self promotion")), self.ctx.input(|i| i.time)));
             now.skipped.insert(i);
         }
-        if player.ended() && !now.ended {
-            now.ended = true;
-            let next = self.watches.get(&now.video.id).and_then(|w| w.as_ref().ok()).and_then(|w| w.related.first().cloned());
-            if let (true, Some(next)) = (self.settings.autoplay, next) {
-                if matches!(self.page(), Page::Watch(_)) {
-                    self.pages.pop();
-                }
-                self.open(Page::Watch(next));
+        if player.ended() && matches!(self.pages.last(), Some(Page::Short(_))) {
+            // Shorts go round.
+            player.seek(0.0);
+            player.set_paused(false);
+            return;
+        }
+        if matches!(self.sleep, Some(extras::Sleep::At(t)) if Instant::now() >= t) {
+            self.sleep = None;
+            player.set_paused(true);
+        }
+        let ended = player.ended();
+        // Every time it ends: it may have been wound back.
+        if ended && !std::mem::replace(&mut now.ended, ended) {
+            if self.sleep.take_if(|s| *s == extras::Sleep::EndOfVideo).is_none() && (self.settings.autoplay || !self.queue.is_empty()) {
+                self.next_video();
             }
+        } else {
+            now.ended = ended;
         }
     }
 
@@ -579,48 +803,66 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
-        if pressed(Key::Escape) && self.fullscreen {
-            self.set_fullscreen(false);
+        // Its own Esc closes it; no other key reaches the video behind it.
+        if self.keys_open {
+            return;
+        }
+        if let Page::Short(_) = self.page() {
+            self.short_keys(ctx);
+        }
+        let pressed = |k: Key| extras::tapped(ctx, k);
+        // One that closes a menu does only that.
+        if pressed(Key::Escape) && !egui::Popup::is_any_open(ctx) {
+            if self.fullscreen {
+                self.set_fullscreen(false);
+            } else if self.pip {
+                self.toggle_pip();
+            }
+        }
+        if pressed(Key::Slash) && !self.fullscreen {
+            self.focus_search();
         }
         if self.now.is_none() {
             return;
         }
         if pressed(Key::F) {
+            if self.pip {
+                self.toggle_pip();
+            }
             if !matches!(self.page(), Page::Watch(_)) {
                 let v = self.now.as_ref().map(|n| n.video.clone()).unwrap_or_default();
                 self.open(Page::Watch(v));
             }
             self.set_fullscreen(!self.fullscreen);
         }
-        if pressed(Key::T) && matches!(self.page(), Page::Watch(_)) {
+        if pressed(Key::I) && !self.pip {
+            match (self.page(), &self.now) {
+                (Page::Watch(_) | Page::Short(_), _) => self.leave_watch(),
+                (_, Some(n)) => {
+                    let v = n.video.clone();
+                    self.open(Page::Watch(v));
+                }
+                _ => {}
+            }
+        }
+        if pressed(Key::T) && !self.fullscreen && !self.pip && matches!(self.page(), Page::Watch(_)) {
             self.settings.cinema = !self.settings.cinema;
         }
-        if pressed(Key::M) {
-            self.settings.muted = !self.settings.muted;
-            self.apply_audio();
-        }
-        if ctx.input(|i| i.modifiers.shift && i.key_pressed(Key::N)) {
+        if pressed(Key::N) && extras::shifted(ctx) {
             self.next_video();
         }
-        let Some(Ok(p)) = &self.player else { return };
-        if pressed(Key::Space) || pressed(Key::K) {
-            p.toggle();
+        if pressed(Key::C) {
+            self.toggle_captions();
         }
-        for (k, by) in [(Key::ArrowLeft, -5.0), (Key::ArrowRight, 5.0), (Key::J, -10.0), (Key::L, 10.0)] {
-            if pressed(k) {
-                p.seek(p.position() + by);
-            }
-        }
+        self.player_keys(ctx);
     }
 
-    fn next_video(&mut self) {
-        let Some(now) = &self.now else { return };
-        if let Some(next) = self.watches.get(&now.video.id).and_then(|w| w.as_ref().ok()).and_then(|w| w.related.first().cloned()) {
-            if matches!(self.page(), Page::Watch(_)) {
-                self.pages.pop();
-            }
-            self.open(Page::Watch(next));
+    /// On to `next`, wherever the video plays: the watch page or the mini player.
+    fn go_on(&mut self, next: Video) {
+        match self.pages.last_mut() {
+            Some(Page::Short(_)) => self.short_step(1),
+            Some(p @ Page::Watch(_)) => *p = Page::Watch(next),
+            _ => self.upcoming = Some(next),
         }
     }
 
@@ -629,12 +871,12 @@ impl App {
             p.set("volume", &format!("{:.0}", self.settings.volume));
             p.set("mute", if self.settings.muted { "yes" } else { "no" });
             p.set("speed", &format!("{}", self.settings.speed));
+            self.apply_sound(p, false);
         }
     }
 
-    /// Another quality, from where the video is.
-    fn set_height(&mut self, h: u32) {
-        self.settings.max_height = h;
+    /// The video again from where it is, in the quality and sound now wanted.
+    fn replay(&mut self) {
         let Some(now) = &self.now else { return };
         let (video, at) = (now.video.clone(), self.player.as_ref().and_then(|p| p.as_ref().ok()).map_or(0.0, |p| p.position()));
         let paused = self.player.as_ref().and_then(|p| p.as_ref().ok()).is_some_and(|p| p.paused());
@@ -651,7 +893,7 @@ impl App {
         if !self.settings.captions {
             p.set("sid", "no");
         } else if let Some((_, Ok(s))) = self.streams.get(&now.video.id)
-            && let Some(c) = pick_caption(s)
+            && let Some(c) = pick_caption(s, &self.settings.caption)
         {
             p.add_subtitle(&c.url, &c.name);
         }
@@ -659,732 +901,203 @@ impl App {
 
     // ------------------------------------------------------------------ chrome
 
-    fn top_bar(&mut self, ui: &mut Ui) {
+    /// Back and the search field, above the page.
+    fn top_row(&mut self, ui: &mut Ui, rect: Rect) {
         let g = Glass::of(ui);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            if self.pages.len() > 1 && g.icon_button(ui, icon::BACK, 38.0, false).on_hover_text("Back").clicked() {
+        let rect = self.account_button(ui, rect);
+        let mut x = rect.left();
+        if self.pages.len() > 1 {
+            if g.icon_button(&mut ui.new_child(UiBuilder::new().max_rect(rect)), icon::BACK, 44.0, false, "Back").clicked() {
                 self.back();
             }
-            // Material's search bar: big, round, a brighter surface.
-            let w = (ui.available_width() - 74.0).clamp(200.0, 560.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
-            ui.painter().rect_filled(rect, 24.0, g.hover);
-            ui.painter().rect_stroke(rect, 24.0, egui::Stroke::new(1.0, g.outline()), egui::StrokeKind::Inside);
-            ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), Align2::LEFT_CENTER, icon::SEARCH, FontId::new(16.0, egui::FontFamily::Name("icons".into())), g.text);
-            let edit = Rect::from_min_max(pos2(rect.left() + 50.0, rect.top() + 6.0), pos2(rect.right() - 18.0, rect.bottom() - 6.0));
-            let r = ui.put(edit, egui::TextEdit::singleline(&mut self.query).hint_text("Search MeeTube").frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(FontId::proportional(15.0)));
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.trim().is_empty() {
-                // A pasted link plays that video; anything else is a search.
-                let page = match video_id(&self.query).filter(|_| self.query.contains('/')) {
-                    Some(id) => Page::Watch(Video { id, ..Default::default() }),
-                    None => Page::Search(self.query.trim().to_owned()),
-                };
-                self.open(page);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let dark = ui.visuals().dark_mode;
-                if g.icon_button(ui, if dark { icon::SUN } else { icon::MOON }, 38.0, false).on_hover_text(if dark { "Light theme" } else { "Dark theme" }).clicked() {
-                    self.settings.theme = if dark { 2 } else { 1 };
-                    self.apply_theme();
-                }
-            });
-        });
+            x += 44.0 + GAP;
+        }
+        // In the middle, or as near as Back and the account at the right let it be.
+        let w = 480.0f32.min(rect.right() - 60.0 - x);
+        self.search_field(ui, Rect::from_min_size(pos2((rect.center().x - w / 2.0).max(x), rect.top()), vec2(w, rect.height())));
     }
 
-    fn rail(&mut self, ui: &mut Ui) {
+    /// The rail: the pages, the pinned channels and Settings; `open`, their names too.
+    fn rail(&mut self, ui: &mut Ui, open: bool) {
         let g = Glass::of(ui);
         let page = self.page();
-        // Material's navigation rail: the full height, see-through, a hairline on its right.
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, g.fill);
-        ui.painter().vline(rect.right() - 0.5, rect.y_range(), egui::Stroke::new(1.0, g.outline()));
-        // The heart on an accent tile, level with the search bar; it goes Home.
-        let tile = Rect::from_center_size(pos2(rect.center().x, rect.top() + 38.0), vec2(40.0, 40.0));
-        let resp = ui.interact(tile, ui.scope_id().with("logo"), Sense::click()).on_hover_text("Home").on_hover_cursor(CursorIcon::PointingHand);
-        ui.painter().rect_filled(tile, 14.0, g.accent);
-        ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::HEART, FontId::new(18.0, egui::FontFamily::Name("icons".into())), glass::on_accent(g.accent));
-        if resp.clicked() {
-            self.go(Page::Home);
+        let mut y = rect.top();
+        if g.icon_button(ui, icon::RAIL, 44.0, false, if open { "Icons only" } else { "Show names" }).clicked() {
+            self.settings.rail_open = !open;
         }
-        let items: [(&str, &str, &str, Page); 3] = [(icon::HOME, icon::HOME_FILL, "Home", Page::Home), (icon::SAVE, icon::SAVED, "Saved", Page::Saved), (icon::HISTORY, icon::HISTORY, "History", Page::History)];
-        let h = 64.0;
-        let mut y = tile.bottom() + 22.0;
-        for (glyph, filled_glyph, label, target) in items {
-            let on = page == target;
-            if rail_item(ui, &g, Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), h)), if on { filled_glyph } else { glyph }, label, on).clicked() {
+        y += 44.0 + PAD;
+        let mut rows = vec![(icon::HOME, icon::HOME_FILL, "Home", Page::Home)];
+        if self.signed_in() {
+            rows.extend(account::FEEDS.map(|(off, on, name, id)| (off, on, name, Page::Feed(name, id))));
+        } else {
+            rows.extend([(icon::BOOKMARK, icon::BOOKMARK_FILL, "Watch later", Page::Saved), (icon::HISTORY, icon::HISTORY, "History", Page::History)]);
+        }
+        for (off, on, label, target) in rows {
+            let here = page == target;
+            let row = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 44.0));
+            if rail_item(ui, &g, row, label, here, open, |ui, c, ink| paint_icon(ui, if here { on } else { off }, c, 22.0, ink)).clicked() {
                 self.go(target);
             }
-            y += h;
+            y += 48.0;
         }
-        let settings = Rect::from_min_size(pos2(rect.left(), rect.bottom() - h - 12.0), vec2(rect.width(), h));
-        if rail_item(ui, &g, settings, icon::SETTINGS, "Settings", page == Page::Settings).clicked() {
+        let settings = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 44.0), rect.max);
+        if rail_item(ui, &g, settings, "Settings", page == Page::Settings, open, |ui, c, ink| paint_icon(ui, icon::SETTINGS, c, 22.0, ink)).clicked() {
             self.go(Page::Settings);
         }
+        let channels = self.pinned.clone();
+        if channels.is_empty() {
+            return;
+        }
+        y += PAD;
+        let area = Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), settings.top() - 8.0));
+        if area.height() < 44.0 {
+            return;
+        }
+        let mut picked = None;
+        let mut child = ui.new_child(UiBuilder::new().max_rect(area));
+        egui::ScrollArea::vertical().id_salt("channels").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for v in &channels {
+                let (row, _) = ui.allocate_exact_size(vec2(rect.width(), 44.0), Sense::hover());
+                let here = matches!(&page, Page::Channel { id, .. } if *id == v.channel_id);
+                let resp = ui.push_id(&v.channel_id, |ui| rail_item(ui, &g, row, &v.channel, here, open, |ui, c, _| avatar(ui, &v.avatar, &v.channel, c, 30.0))).inner;
+                self.pin_menu(&resp, v);
+                if open {
+                    // Over the row, so it takes the click there.
+                    let r = Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(36.0, 36.0));
+                    let off = named(ui.interact(r, ui.scope_id().with(("unpin", &v.channel_id)), Sense::click()), "Unpin from sidebar");
+                    if ui.rect_contains_pointer(row) || off.has_focus() {
+                        g.state(ui.painter(), r, 18.0, g.text, &off);
+                        paint_icon(ui, icon::PIN, r.center(), 18.0, if off.hovered() { g.text } else { g.weak });
+                    }
+                    if off.on_hover_text("Unpin from sidebar").clicked() {
+                        self.toggle_pin(v);
+                    }
+                }
+                if resp.clicked() {
+                    picked = Some(Page::Channel { id: v.channel_id.clone(), name: v.channel.clone() });
+                }
+            }
+        });
+        if let Some(p) = picked {
+            self.go(p);
+        }
+    }
+
+    fn pinned(&self, channel: &str) -> bool {
+        self.pinned.iter().any(|c| c.channel_id == channel)
+    }
+
+    /// `v`'s channel onto the rail, after the ones there, or off it.
+    fn toggle_pin(&mut self, v: &Video) {
+        if self.pinned(&v.channel_id) {
+            self.pinned.retain(|c| c.channel_id != v.channel_id);
+        } else if !v.channel_id.is_empty() {
+            self.pinned.push(Video { channel: v.channel.clone(), channel_id: v.channel_id.clone(), avatar: v.avatar.clone(), ..Default::default() });
+        }
+    }
+
+    /// Pinning `v`'s channel, and its place among the pinned, with a right click on `resp`.
+    fn pin_menu(&mut self, resp: &egui::Response, v: &Video) {
+        resp.context_menu(|ui| {
+            let at = self.pinned.iter().position(|c| c.channel_id == v.channel_id);
+            if ui.button(if at.is_some() { "Unpin from sidebar" } else { "Pin to sidebar" }).clicked() {
+                self.toggle_pin(v);
+                return;
+            }
+            let Some(at) = at else { return };
+            if at > 0 && ui.button("Move up").clicked() {
+                self.pinned.swap(at, at - 1);
+            }
+            if at + 1 < self.pinned.len() && ui.button("Move down").clicked() {
+                self.pinned.swap(at, at + 1);
+            }
+        });
     }
 
     // ------------------------------------------------------------------ pages
 
-    fn home(&mut self, ui: &mut Ui) {
-        let g = Glass::of(ui);
-        let chips = self.chips();
-        let picked = chips.iter().position(|c| *c == self.chip).unwrap_or(0);
-        egui::ScrollArea::horizontal().id_salt("chips").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                for (i, c) in chips.iter().enumerate() {
-                    if g.chip(ui, c, i == picked).clicked() && i != picked {
-                        self.chip = (*c).to_owned();
-                        self.reload();
-                    }
-                }
+    /// Does what was asked of a list's cards.
+    fn act(&mut self, ui: &Ui, hits: Hits) {
+        self.hovering(hits.hovered, ui.input(|i| i.time));
+        if let Some(v) = hits.save {
+            self.toggle_saved(&v);
+        }
+        if let Some((v, next)) = hits.queue {
+            if next { self.queue_next(v) } else { self.queue_add(v) }
+        }
+        if let Some(v) = hits.open {
+            self.queue.clear();
+            self.open(match v.kind {
+                Kind::Channel => Page::Channel { id: v.id, name: v.title },
+                Kind::Playlist => Page::Playlist { id: v.id, title: v.title },
+                Kind::Short => Page::Short(browse::plain(&v)),
+                Kind::Video => Page::Watch(v),
             });
-        });
-        ui.add_space(14.0);
-        self.list_view(ui, None);
-    }
-
-    fn list_view(&mut self, ui: &mut Ui, header: Option<&dyn Fn(&mut Ui)>) {
-        let mut picked = None;
-        let now = ui.input(|i| i.time);
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if let Some(h) = header {
-                h(ui);
-            }
-            let (p, hovered) = grid(ui, &self.list.items);
-            picked = p;
-            self.card_hovered = hovered.is_some();
-            self.hovering(hovered, now);
-            if let Some(e) = &self.list.error {
-                ui.colored_label(ui.visuals().error_fg_color, e);
-                if ui.button("Try again").clicked() {
-                    self.list_page = None;
-                }
-            } else if self.list.loading || self.list.cont.is_some() {
-                let r = ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(28.0).color(glass::accent()))).inner;
-                if !self.list.loading && ui.is_rect_visible(r.rect) {
-                    self.load_more();
-                }
-                ui.add_space(24.0);
-            } else if self.list.items.is_empty() {
-                ui.weak("Nothing here.");
-            }
-        });
-        if let Some(v) = picked {
-            self.open(Page::Watch(v));
         }
     }
 
     fn library(&mut self, ui: &mut Ui, saved: bool) {
-        ui.horizontal(|ui| {
-            ui.heading(if saved { "Saved" } else { "History" });
-            let list = if saved { &mut self.saved } else { &mut self.history };
-            if !list.is_empty() && Glass::of(ui).tonal(ui, None, "Clear all").clicked() {
-                list.clear();
-            }
-        });
-        ui.add_space(14.0);
-        let now = ui.input(|i| i.time);
-        let mut picked = None;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let items = if saved { &self.saved } else { &self.history };
-            let (p, hovered) = grid(ui, items);
-            let empty = items.is_empty();
-            picked = p;
-            self.hovering(hovered, now);
-            if empty {
-                ui.weak(if saved { "Videos you save show up here (the star on a video)." } else { "Videos you watch show up here." });
-            }
-        });
-        if let Some(v) = picked {
-            self.open(Page::Watch(v));
-        }
-    }
-
-    fn channel_page(&mut self, ui: &mut Ui, name: &str) {
-        let head = self.channel.as_ref().map(|c| (c.title.clone(), c.avatar.clone(), c.banner.clone(), c.meta.clone()));
-        let name = name.to_owned();
-        let header = move |ui: &mut Ui| {
-            let g = Glass::of(ui);
-            let Some((title, avatar, banner, meta)) = &head else {
-                ui.heading(&name);
+        let mut hits = Hits::default();
+        egui::ScrollArea::vertical().id_salt(("library", saved)).auto_shrink(false).show(ui, |ui| {
+            pad(ui, |ui| {
                 ui.add_space(12.0);
-                return;
-            };
-            if !banner.is_empty() {
-                let w = ui.available_width();
-                let (rect, _) = ui.allocate_exact_size(vec2(w, (w / 6.2).max(90.0)), Sense::hover());
-                egui::Image::new(banner).corner_radius(22).paint_at(ui, rect);
-                g.rim(ui.painter(), rect, 22.0);
-                ui.add_space(16.0);
-            }
-            ui.horizontal(|ui| {
-                if !avatar.is_empty() {
-                    ui.add(egui::Image::new(avatar).fit_to_exact_size(vec2(76.0, 76.0)).corner_radius(38));
-                }
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new(title).font(glass::semibold(26.0)).color(g.text));
-                    ui.label(RichText::new(meta).color(g.weak));
-                });
-            });
-            ui.add_space(22.0);
-        };
-        self.list_view(ui, Some(&header));
-    }
-
-    fn settings_page(&mut self, ui: &mut Ui) {
-        let g = Glass::of(ui);
-        ui.heading("Settings");
-        ui.add_space(14.0);
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.set_max_width(720.0);
-            let row = |ui: &mut Ui, title: &str, sub: &str, add: &mut dyn FnMut(&mut Ui)| {
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(title).color(g.text).size(15.0));
-                        if !sub.is_empty() {
-                            ui.label(RichText::new(sub).color(g.weak).size(12.5));
-                        }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui));
-                });
-                ui.add_space(10.0);
-            };
-            section(ui, &g, "Appearance", |ui| {
-                row(ui, "Theme", "", &mut |ui| {
-                    if let Some(t) = g.segmented(ui, &["Light", "Dark", "System"], [2, 1, 0][self.settings.theme.min(2)]) {
-                        self.settings.theme = [2, 1, 0][t];
-                        self.apply_theme();
+                    ui.set_min_height(44.0);
+                    ui.label(RichText::new(if saved { "Watch later" } else { "History" }).font(glass::bold(30.0)));
+                    let list = if saved { &mut self.saved } else { &mut self.history };
+                    if list.is_empty() {
+                        return;
                     }
-                });
-                row(ui, "Accent", "The colour of everything picked, playing or on", &mut |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    // Right to left: reversed, so the swatches read in order.
-                    for rgb in glass::SWATCHES.iter().rev() {
-                        let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                        ui.painter().circle_filled(rect.center(), 13.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
-                        if self.settings.accent == *rgb {
-                            ui.painter().circle_stroke(rect.center(), 16.0, egui::Stroke::new(2.0, g.text));
-                        }
-                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            self.settings.accent = *rgb;
-                            self.apply_theme();
+                    let now = ui.input(|i| i.time);
+                    let left = self.clearing.map_or(0.0, |t| t + 4.0 - now);
+                    let r = Glass::of(ui).tonal(ui, None, if left > 0.0 { "Clear all?" } else { "Clear all" });
+                    if left > 0.0 {
+                        ui.ctx().request_repaint_after(Duration::from_secs_f64(left));
+                    }
+                    // A double click isn't an answer.
+                    if r.clicked() && !r.double_clicked() {
+                        if left > 0.0 {
+                            list.clear();
+                            self.clearing = None;
+                            // Home suggested from what is gone now.
+                            if !saved && self.chip == FOR_YOU {
+                                self.chip = TOPICS[0].to_owned();
+                                self.list_page = None;
+                                self.kept.clear();
+                            }
+                        } else {
+                            self.clearing = Some(now);
+                            ui.ctx().request_repaint();
                         }
                     }
                 });
-            });
-            section(ui, &g, "Playback", |ui| {
-                row(ui, "Preferred quality", "The tallest picture at most this; less if the video has no such", &mut |ui| {
-                    egui::ComboBox::from_id_salt("pref-quality").selected_text(format!("{}p", self.settings.max_height)).width(96.0).show_ui(ui, |ui| {
-                        for h in [2160, 1440, 1080, 720, 480, 360] {
-                            ui.selectable_value(&mut self.settings.max_height, h, format!("{h}p"));
-                        }
-                    });
-                });
-                row(ui, "Autoplay", "The next video plays when one ends", &mut |ui| {
-                    g.switch(ui, &mut self.settings.autoplay);
-                });
-                row(ui, "Captions", "On for every video that has them", &mut |ui| {
-                    g.switch(ui, &mut self.settings.captions);
-                });
-            });
-            section(ui, &g, "SponsorBlock", |ui| {
-                row(ui, "Skip sponsors", "Sponsors, self promotion and subscribe reminders, from sponsor.ajay.app", &mut |ui| {
-                    g.switch(ui, &mut self.settings.sponsorblock);
-                });
-            });
-            let hw = self.player.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.get_string("hwdec-current")).filter(|s| !s.is_empty() && s != "no");
-            section(ui, &g, "About", |ui| {
-                ui.label(RichText::new(format!("MeeTube Desktop {}", env!("CARGO_PKG_VERSION"))).color(g.text));
-                let player = match (&self.player, hw) {
-                    (Some(Ok(_)), Some(hw)) => format!("Player: libmpv, decoding on the GPU ({hw})"),
-                    (Some(Ok(_)), None) => "Player: libmpv".to_owned(),
-                    (Some(Err(e)), _) => format!("Player: {e}"),
-                    (None, _) => "Player: starts with the first video".to_owned(),
-                };
-                ui.label(RichText::new(player).color(g.weak));
+                ui.add_space(14.0);
+                let items = if saved { &self.saved } else { &self.history };
+                grid(ui, items, self.saved(), &mut hits);
+                if items.is_empty() {
+                    ui.weak(if saved { "Videos you save show up here from a card's menu or the watch page." } else { "Videos you watch show up here." });
+                }
+                self.end_space(ui);
             });
         });
-    }
-
-    fn watch_page(&mut self, ui: &mut Ui, video: &Video) {
-        let wide = ui.available_width() > 1100.0;
-        let window_h = ui.ctx().content_rect().height();
-        let watch = self.watches.get(&video.id).map(|w| w.as_ref().map(|w| w.related.clone()).map_err(Clone::clone));
-        let related = match &watch {
-            Some(Ok(r)) => r.as_slice(),
-            _ => &[],
-        };
-        let mut picked = None;
-        let now = ui.input(|i| i.time);
-        if self.settings.cinema {
-            // The video on a black band the full width, letterboxed; under it the page, centred.
-            egui::ScrollArea::vertical().id_salt("watch").auto_shrink(false).show(ui, |ui| {
-                let w = ui.available_width();
-                let h = (w * 9.0 / 16.0).min(window_h * 0.78);
-                let (band, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                ui.painter().rect_filled(band, 0.0, Color32::BLACK);
-                self.player_view(ui, Rect::from_center_size(band.center(), vec2((h * 16.0 / 9.0).min(w), h)), 0.0);
-                ui.add_space(16.0);
-                let col = (w - 44.0).min(1280.0);
-                let beside = col > 1000.0;
-                ui.horizontal_top(|ui| {
-                    ui.add_space((w - col) / 2.0);
-                    let main = if beside { col - 412.0 } else { col };
-                    ui.allocate_ui_with_layout(vec2(main, 0.0), Layout::top_down(Align::Min), |ui| {
-                        ui.set_width(main);
-                        picked = self.details(ui, video);
-                        if !beside {
-                            ui.add_space(18.0);
-                            picked = picked.take().or(self.up_next(ui, related, now));
-                        }
-                        ui.add_space(18.0);
-                        self.comments_view(ui, &video.id);
-                    });
-                    if beside {
-                        ui.add_space(14.0);
-                        ui.allocate_ui_with_layout(vec2(390.0, 0.0), Layout::top_down(Align::Min), |ui| {
-                            ui.set_width(390.0);
-                            picked = picked.take().or(self.up_next(ui, related, now));
-                        });
-                    }
-                });
-            });
-        } else {
-            if wide {
-                egui::Panel::right("related").resizable(false).show_separator_line(false).exact_size(390.0).frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, ..Default::default() })).show(ui, |ui| {
-                    egui::ScrollArea::vertical().id_salt("related").auto_shrink(false).show(ui, |ui| picked = self.up_next(ui, related, now));
-                });
-            }
-            egui::ScrollArea::vertical().id_salt("watch").auto_shrink(false).show(ui, |ui| {
-                let w = ui.available_width();
-                let (rect, _) = ui.allocate_exact_size(vec2(w, (w * 9.0 / 16.0).min(window_h * 0.74)), Sense::hover());
-                self.player_view(ui, rect, 22.0);
-                ui.add_space(16.0);
-                if let Some(v) = self.details(ui, video) {
-                    picked = Some(v);
-                }
-                if !wide {
-                    ui.add_space(18.0);
-                    picked = picked.take().or(self.up_next(ui, related, now));
-                }
-                ui.add_space(18.0);
-                self.comments_view(ui, &video.id);
-            });
-        }
-        if let Some(v) = picked {
-            self.open(Page::Watch(v));
-        }
-    }
-
-    /// "Up next" and its list. The video picked.
-    fn up_next(&mut self, ui: &mut Ui, related: &[Video], now: f64) -> Option<Video> {
-        if related.is_empty() {
-            return None;
-        }
-        ui.label(RichText::new("Up next").font(glass::semibold(17.0)).color(Glass::of(ui).text));
-        ui.add_space(8.0);
-        let (picked, hovered) = related_list(ui, related);
-        self.hovering(hovered, now);
-        picked
-    }
-
-    /// Title, channel, actions and description. A video picked (none here, but a channel opens).
-    fn details(&mut self, ui: &mut Ui, video: &Video) -> Option<Video> {
-        let g = Glass::of(ui);
-        let w = match self.watches.get(&video.id) {
-            Some(Ok(w)) => w,
-            Some(Err(e)) => {
-                ui.colored_label(ui.visuals().error_fg_color, e);
-                return None;
-            }
-            None => {
-                ui.label(RichText::new(&video.title).font(glass::semibold(21.0)).color(g.text));
-                ui.add(egui::Spinner::new().color(g.accent));
-                return None;
-            }
-        };
-        let (title, channel, channel_id, avatar, subs) = (w.title.clone(), w.channel.clone(), w.channel_id.clone(), w.avatar.clone(), w.subs.clone());
-        let (views, date, description) = (w.views.clone(), w.date.clone(), w.description.clone());
-        let full = filled(video, w);
-        ui.label(RichText::new(&title).font(glass::semibold(21.0)).color(g.text));
-        ui.add_space(10.0);
-        let mut open_channel = false;
-        ui.horizontal(|ui| {
-            let r = ui
-                .scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
-                    ui.horizontal(|ui| {
-                        if !avatar.is_empty() {
-                            ui.add(egui::Image::new(&avatar).fit_to_exact_size(vec2(42.0, 42.0)).corner_radius(21));
-                        }
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(&channel).font(glass::semibold(15.5)).color(g.text));
-                            ui.label(RichText::new(&subs).color(g.weak).size(12.5));
-                        });
-                    });
-                })
-                .response
-                .on_hover_cursor(CursorIcon::PointingHand);
-            open_channel = r.clicked() && !channel_id.is_empty();
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let url = format!("https://www.youtube.com/watch?v={}", video.id);
-                if g.tonal(ui, Some(icon::GLOBE), "Browser").on_hover_text("Open on youtube.com").clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
-                }
-                if g.tonal(ui, Some(icon::SHARE), "Share").on_hover_text("Copy the link").clicked() {
-                    ui.ctx().copy_text(url);
-                }
-                let saved = self.saved.iter().any(|s| s.id == video.id);
-                let save = if saved { g.tonal(ui, Some(icon::SAVED), "Saved") } else { g.filled(ui, Some(icon::SAVE), "Save") };
-                if save.clicked() {
-                    if saved {
-                        self.saved.retain(|s| s.id != video.id);
-                    } else {
-                        self.saved.insert(0, full.clone());
-                    }
-                }
-                if let Some((likes, dislikes)) = self.votes.get(&video.id) {
-                    g.connected(ui, [(icon::LIKE, &short(*likes), "Likes"), (icon::DISLIKE, &short(*dislikes), "Dislikes (Return YouTube Dislike)")]);
-                }
-            });
-        });
-        if open_channel {
-            self.open(Page::Channel { id: channel_id, name: channel });
-        }
-        ui.add_space(12.0);
-        let open = self.description_open;
-        let r = g
-            .card(ui, 20, 16, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("{views}  ·  {date}")).font(glass::semibold(14.0)).color(g.text));
-                let mut job = LayoutJob::simple(description, FontId::proportional(14.0), g.text, ui.available_width());
-                if !open {
-                    job.wrap.max_rows = 3;
-                }
-                ui.label(job);
-                ui.label(RichText::new(if open { "Show less" } else { "...more" }).color(g.weak));
-            })
-            .response
-            .interact(Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        if r.clicked() {
-            self.description_open = !open;
-        }
-        None
-    }
-
-    fn comments_view(&mut self, ui: &mut Ui, id: &str) {
-        let g = Glass::of(ui);
-        let Some(Ok(w)) = self.watches.get(id) else { return };
-        if w.comments.is_none() {
-            return;
-        }
-        let count = w.comment_count.clone();
-        ui.horizontal(|ui| {
-            ui.label(glass::icon(icon::COMMENT, 17.0).color(g.text));
-            ui.label(RichText::new(format!("Comments  {count}")).font(glass::semibold(17.0)).color(g.text));
-        });
-        ui.add_space(10.0);
-        let mine = self.comments.id == id;
-        if mine {
-            for c in &self.comments.items {
-                ui.horizontal_top(|ui| {
-                    ui.add(egui::Image::new(&c.avatar).fit_to_exact_size(vec2(36.0, 36.0)).corner_radius(18));
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&c.author).font(glass::semibold(13.5)).color(g.text));
-                            ui.label(RichText::new(&c.time).color(g.weak).size(12.5));
-                        });
-                        ui.label(RichText::new(&c.text).color(g.text));
-                        let mut meta = format!("{}  {}", icon::LIKE, c.likes);
-                        if !c.replies.is_empty() && c.replies != "0" {
-                            meta += &format!("      {} replies", c.replies);
-                        }
-                        ui.label(RichText::new(meta).color(g.weak).size(12.5).family(egui::FontFamily::Name("icons".into())));
-                    });
-                });
-                ui.add_space(12.0);
-            }
-        }
-        // The comments load when this is scrolled to, and page on from there.
-        if !mine || self.comments.loading || self.comments.cont.is_some() {
-            let r = ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(24.0).color(glass::accent()))).inner;
-            if ui.is_rect_visible(r.rect) && !(mine && self.comments.loading) {
-                self.load_comments(id);
-            }
-        }
-        ui.add_space(30.0);
-    }
-
-    /// The video, letterboxed by mpv, with its controls in a glass capsule over the bottom.
-    fn player_view(&mut self, ui: &mut Ui, rect: Rect, radius: f32) {
-        let resp = ui.interact(rect, ui.scope_id().with("player"), Sense::click());
-        let now = ui.input(|i| i.time);
-        if resp.contains_pointer() && ui.input(|i| i.pointer.is_moving()) {
-            self.pointer_moved = now;
-        }
-        let g = Glass::of(ui);
-        if radius > 0.0 {
-            ui.painter().add(egui::Shadow { offset: [0, 14], blur: 40, spread: 0, color: g.shadow.gamma_multiply(1.6) }.as_shape(rect, radius as u8));
-        }
-        ui.painter().rect_filled(rect, radius, Color32::BLACK);
-        let ppp = ui.ctx().pixels_per_point();
-        if let Some(Err(e)) = &self.player {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, e, FontId::proportional(15.0), Color32::WHITE);
-            return;
-        }
-        if resp.double_clicked() && self.now.is_some() {
-            self.set_fullscreen(!self.fullscreen);
-        }
-        let (gl, settings) = (self.gl.clone(), &self.settings);
-        let Some(Ok(player)) = &mut self.player else { return };
-        let playing_here = self.now.is_some();
-        if let (Some(gl), true) = (&gl, playing_here) {
-            let size = [(rect.width() * ppp).round() as i32, (rect.height() * ppp).round() as i32];
-            if let Some(tex) = player.render(gl, size) {
-                egui::Image::new((tex, rect.size())).corner_radius(radius).paint_at(ui, rect);
-            }
-        }
-        let error = player.error.clone();
-        let loading = playing_here && player.loading() && error.is_none();
-        let stream_error = match self.pages.last() {
-            Some(Page::Watch(v)) => match self.streams.get(&v.id) {
-                Some((_, Err(e))) => Some(e.clone()),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(e) = error.or(stream_error) {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, e, FontId::proportional(15.0), Color32::WHITE);
-        } else if loading || !playing_here {
-            let s = 40.0;
-            egui::Spinner::new().size(s).color(Color32::WHITE).paint_at(ui, Rect::from_center_size(rect.center(), vec2(s, s)));
-        }
-        g.rim(ui.painter(), rect, radius);
-        if !playing_here {
-            return;
-        }
-        if resp.clicked() && !resp.double_clicked() {
-            player.toggle();
-        }
-        let paused = player.paused();
-        if let Some(now_playing) = &self.now
-            && let Some((text, at)) = &now_playing.toast
-            && now - at < 3.0
-        {
-            let galley = ui.painter().layout_no_wrap(format!("{}  {text}", icon::SKIP), FontId::new(14.0, egui::FontFamily::Name("icons".into())), Color32::WHITE);
-            let r = Rect::from_min_size(rect.min + vec2(16.0, 16.0), galley.size() + vec2(28.0, 16.0));
-            OVER_VIDEO.paint(ui.painter(), r, r.height() / 2.0, OVER_VIDEO.fill);
-            ui.painter().galley(r.min + vec2(14.0, 8.0), galley, Color32::WHITE);
-            ui.ctx().request_repaint_after(Duration::from_millis(500));
-        }
-        if paused && !loading {
-            let c = Rect::from_center_size(rect.center(), vec2(72.0, 72.0));
-            OVER_VIDEO.paint(ui.painter(), c, 36.0, OVER_VIDEO.fill);
-            ui.painter().text(c.center() + vec2(2.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, FontId::new(28.0, egui::FontFamily::Name("icons".into())), Color32::WHITE);
-        }
-        let shown = paused || (resp.contains_pointer() && now - self.pointer_moved < 2.5);
-        if !shown {
-            if resp.contains_pointer() {
-                ui.ctx().set_cursor_icon(CursorIcon::None);
-            }
-            return;
-        }
-        ui.ctx().request_repaint_after(Duration::from_millis(400));
-        let (pos, dur, buffered) = (player.position(), player.duration(), player.buffered());
-        let segments: Vec<(f64, f64)> = self.now.as_ref().map(|n| n.segments.iter().map(|s| (s.start, s.end)).collect()).unwrap_or_default();
-        scrim(ui.painter(), rect, radius, 150.0f32.min(rect.height() * 0.6));
-        // One frosted bar 14 in from the video's edges: play, next, volume, the time, the seek bar
-        // filling the middle, then the length, captions, quality and speed, cinema, full screen.
-        let bar = Rect::from_min_max(pos2(rect.left() + 14.0, rect.bottom() - 70.0), pos2(rect.right() - 14.0, rect.bottom() - 14.0));
-        ui.painter().rect_filled(bar, 28.0, FROST);
-        OVER_VIDEO.rim(ui.painter(), bar, 28.0);
-        let mut inner = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 8.0))).layout(Layout::left_to_right(Align::Center)));
-        let ui = &mut inner;
-        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
-        let w = &mut ui.visuals_mut().widgets;
-        for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-            s.bg_stroke = egui::Stroke::NONE;
-            s.corner_radius = egui::CornerRadius::same(255);
-        }
-        w.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        w.hovered.weak_bg_fill = Color32::from_white_alpha(30);
-        w.active.weak_bg_fill = Color32::from_white_alpha(40);
-        w.open.weak_bg_fill = Color32::from_white_alpha(30);
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().interact_size.y = 40.0;
-        let mut action = None;
-        let mut seek = None;
-        let (mut new_height, mut new_speed) = (None, None);
-        let vol_hover = egui::Id::unique("volume-hover");
-        let vol_open = ui.ctx().animate_bool(egui::Id::unique("volume-open"), ui.data(|d| d.get_temp(vol_hover).unwrap_or(false)));
-        let btn = |ui: &mut Ui, glyph: &str, tip: &str, color: Color32| ui.add(egui::Button::new(glass::icon(glyph, 17.0).color(color)).min_size(vec2(40.0, 40.0))).on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked();
-        // Play and pause in an accent square.
-        let (sq, sq_resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-        let sq_resp = sq_resp.on_hover_text(if paused { "Play (K)" } else { "Pause (K)" }).on_hover_cursor(CursorIcon::PointingHand);
-        ui.painter().rect_filled(sq, 14.0, g.accent);
-        if sq_resp.hovered() {
-            ui.painter().rect_filled(sq, 14.0, glass::on_accent(g.accent).gamma_multiply(0.12));
-        }
-        ui.painter().text(sq.center() + vec2(if paused { 1.0 } else { 0.0 }, 0.0), Align2::CENTER_CENTER, if paused { icon::PLAY } else { icon::PAUSE }, FontId::new(16.0, egui::FontFamily::Name("icons".into())), glass::on_accent(g.accent));
-        if sq_resp.clicked() {
-            player.toggle();
-        }
-        if btn(ui, icon::NEXT, "Next (Shift+N)", Color32::WHITE) {
-            action = Some("next");
-        }
-        let vol = ui.horizontal(|ui| {
-            let mute = btn(ui, if settings.muted || settings.volume == 0.0 { icon::MUTE } else { icon::VOLUME }, "Mute (M)", Color32::WHITE);
-            (mute, volume_bar(ui, if settings.muted { 0.0 } else { settings.volume }, 76.0 * vol_open))
-        });
-        ui.data_mut(|d| d.insert_temp(vol_hover, vol.response.contains_pointer()));
-        if vol.inner.0 {
-            action = Some("mute");
-        }
-        let new_volume = vol.inner.1;
-        ui.add_space(6.0);
-        ui.label(RichText::new(hms(pos)).size(13.5));
-        ui.add_space(8.0);
-        // Right to left: full screen goes in from the right edge, the seek bar takes what is left.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if btn(ui, if self.fullscreen { icon::EXIT_FULL } else { icon::FULL }, "Full screen (F)", Color32::WHITE) {
-                action = Some("full");
-            }
-            if btn(ui, icon::CINEMA, "Cinema mode (T)", if settings.cinema { g.accent } else { Color32::WHITE }) {
-                action = Some("cinema");
-            }
-            let heights = self.now.as_ref().and_then(|n| self.streams.get(&n.video.id)).and_then(|(_, s)| s.as_ref().ok()).map(|s| s.heights()).unwrap_or_default();
-            let current = self.now.as_ref().map_or(0, |n| n.height);
-            ui.menu_button(glass::icon(icon::SETTINGS, 17.0).color(Color32::WHITE), |ui| {
-                ui.visuals_mut().override_text_color = None;
-                ui.menu_button(format!("Quality    {}", quality_label(current)), |ui| {
-                    for h in heights {
-                        if ui.selectable_label(current == h, quality_label(h)).clicked() && current != h {
-                            new_height = Some(h);
-                        }
-                    }
-                });
-                ui.menu_button(format!("Speed    {}x", settings.speed), |ui| {
-                    for s in SPEEDS {
-                        if ui.selectable_label(settings.speed == s, format!("{s}x")).clicked() {
-                            new_speed = Some(s);
-                        }
-                    }
-                });
-            })
-            .response
-            .on_hover_text("Quality and speed")
-            .on_hover_cursor(CursorIcon::PointingHand);
-            let has_captions = self.now.as_ref().and_then(|n| self.streams.get(&n.video.id)).and_then(|(_, s)| s.as_ref().ok()).is_some_and(|s| !s.captions.is_empty());
-            if has_captions && btn(ui, icon::CC, "Captions (C)", if settings.captions { g.accent } else { Color32::WHITE }) {
-                action = Some("captions");
-            }
-            ui.add_space(6.0);
-            ui.label(RichText::new(hms(dur)).size(13.5));
-            ui.add_space(8.0);
-            seek = seek_bar(ui, pos, dur, buffered, &segments, g.accent);
-        });
-        if let Some(to) = seek {
-            player.seek(to);
-        }
-        if let Some(v) = new_volume {
-            (self.settings.volume, self.settings.muted) = (v, false);
-            self.apply_audio();
-        }
-        if let Some(s) = new_speed {
-            self.settings.speed = s;
-            self.apply_audio();
-        }
-        if let Some(h) = new_height {
-            self.set_height(h);
-        }
-        match action {
-            Some("next") => self.next_video(),
-            Some("mute") => {
-                self.settings.muted = !self.settings.muted;
-                self.apply_audio();
-            }
-            Some("full") => self.set_fullscreen(!self.fullscreen),
-            Some("captions") => self.toggle_captions(),
-            Some("cinema") => self.settings.cinema = !self.settings.cinema,
-            _ => {}
-        }
-    }
-
-    /// The video playing, small, in the corner while you browse.
-    fn mini_player(&mut self, ctx: &egui::Context) {
-        let Some(now) = &self.now else { return };
-        let title = now.video.title.clone();
-        let video = now.video.clone();
-        let g = of_ctx(ctx);
-        let mut action = None;
-        egui::Area::new(egui::Id::unique("mini")).anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0)).order(egui::Order::Foreground).show(ctx, |ui| {
-            let w = 360.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 + 56.0), Sense::hover());
-            g.paint(ui.painter(), rect, 22.0, g.hover);
-            let video_rect = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(w - 16.0, (w - 16.0) * 9.0 / 16.0));
-            let resp = ui.interact(video_rect, ui.scope_id().with("mini-video"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Back to the video");
-            let ppp = ui.ctx().pixels_per_point();
-            if let (Some(gl), Some(Ok(p))) = (&self.gl, &mut self.player) {
-                ui.painter().rect_filled(video_rect, 16.0, Color32::BLACK);
-                if let Some(tex) = p.render(gl, [(video_rect.width() * ppp) as i32, (video_rect.height() * ppp) as i32]) {
-                    egui::Image::new((tex, video_rect.size())).corner_radius(16).paint_at(ui, video_rect);
-                }
-            }
-            if resp.clicked() {
-                action = Some("open");
-            }
-            let row = Rect::from_min_max(pos2(rect.left() + 16.0, video_rect.bottom() + 6.0), pos2(rect.right() - 10.0, rect.bottom() - 6.0));
-            let mut child = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)));
-            let paused = self.player.as_ref().and_then(|p| p.as_ref().ok()).is_some_and(|p| p.paused());
-            let btn = |ui: &mut Ui, glyph: &str| ui.add(egui::Button::new(glass::icon(glyph, 16.0).color(g.text)).frame(false).min_size(vec2(32.0, 30.0))).on_hover_cursor(CursorIcon::PointingHand).clicked();
-            if btn(&mut child, icon::CLOSE) {
-                action = Some("close");
-            }
-            if btn(&mut child, icon::NEXT) {
-                action = Some("next");
-            }
-            if btn(&mut child, if paused { icon::PLAY } else { icon::PAUSE }) {
-                action = Some("toggle");
-            }
-            let job = LayoutJob::simple_singleline(title, FontId::proportional(14.0), g.text);
-            child.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(job).truncate()));
-        });
-        match action {
-            Some("open") => self.open(Page::Watch(video)),
-            Some("close") => self.stop(),
-            Some("next") => {
-                self.next_video();
-            }
-            Some("toggle") => {
-                if let Some(Ok(p)) = &self.player {
-                    p.toggle();
-                }
-            }
-            _ => {}
-        }
+        self.act(ui, hits);
     }
 
     /// A card held under the pointer for 150 ms has its video fetched, so a click plays at once.
     fn hovering(&mut self, id: Option<String>, now: f64) {
         let Some(id) = id else { return };
+        if self.settings.card_glow {
+            if !self.washes.contains_key(&id) && self.fetching.insert(format!("a{id}")) {
+                self.fetch_wash(id.clone());
+            }
+            self.glow = Some((id.clone(), now));
+        }
         match &self.hover {
             Some((h, since)) if *h == id => {
                 if now - since > 0.15 {
                     self.fetch(&id);
-                    // On lists the page takes the card's colours (ponytail: one slot, fetched
-                    // again on a second visit; a small cache if hovering back and forth shows).
-                    let list = matches!(self.page(), Page::Home | Page::Search(_) | Page::Channel { .. });
-                    if list && self.hover_ambient.as_ref().is_none_or(|(h, _)| *h != id) && self.fetching.insert(format!("a{id}")) {
-                        let http = self.yt.http.clone();
-                        self.spawn(async move {
-                            let img = ambient(&http, &id).await.unwrap_or_else(|_| egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]));
-                            Msg::Ambient(id, img)
-                        });
-                    }
                 }
             }
             _ => {
@@ -1393,72 +1106,146 @@ impl App {
             }
         }
     }
+
+    /// The window under everything, lit by the video being watched or the card under the pointer.
+    fn light(&mut self, ui: &Ui, g: &Glass, win: Rect, watching: bool) {
+        let now = ui.input(|i| i.time);
+        let (every, mut picture, mut from, mut ease) = (AMBIENT[self.settings.ambient_speed.min(AMBIENT.len() - 1)].1, None, None, 0.35);
+        if watching && self.settings.ambient {
+            if let (Some(Ok(p)), Some(gl), Some(n)) = (&mut self.player, &self.gl, &self.now) {
+                if now - self.ambient_at >= every && !p.loading() && !(p.paused() && self.ambient.is_some()) {
+                    self.ambient_at = now;
+                    self.ambient = p.colours(gl);
+                }
+                // Its thumbnail's until it shows.
+                picture = self.ambient.as_ref().or(n.wash.as_ref());
+            }
+            (from, ease) = (Some(self.video_rect), (every as f32 * 1.2).max(0.35));
+        } else if let Some((id, at)) = &self.glow {
+            // It stays between one card and the next.
+            const HOLD: f64 = 0.4;
+            if self.settings.card_glow && now - at < HOLD {
+                picture = self.washes.get(id).and_then(Option::as_ref);
+                ui.ctx().request_repaint_after(Duration::from_secs_f64(HOLD - (now - at)));
+            }
+        }
+        self.backdrop.show(ui, g, win, picture, from, ease);
+    }
 }
 
 impl eframe::App for App {
+    /// A mouse's wheel glides. Shorts count its turns, Ctrl zooms, and motion may be turned off.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if !matches!(self.pages.last(), Some(Page::Short(_))) && ctx.global_style().scroll_animation.duration.max > 0.0 && self.glide.step(input) {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Here and not in `ui`: it runs minimised too, where the next video has to start as well.
+    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+        self.pump();
+        self.follow_playback();
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // mpv starts with the first video looked at, held, or opened.
-        let wants_player = self.hover.is_some() || matches!(self.page(), Page::Watch(_));
+        let wants_player = self.hover.is_some() || self.upcoming.is_some() || matches!(self.page(), Page::Watch(_) | Page::Short(_) | Page::Settings);
         if self.player.is_none() && wants_player {
             self.player = Some(mpv::Player::new(&ctx));
             self.apply_audio();
+            // The video waiting for it.
+            ctx.request_repaint();
         }
         if let (Some(Ok(p)), Some(gl)) = (&mut self.player, &self.gl) {
             p.attach(gl, frame);
         }
-        self.pump();
-        self.follow_playback();
+        self.show_icon(&ctx, frame);
+        self.note_window(&ctx);
+        self.sound_panel(&ctx);
         self.keys(&ctx);
-        if ctx.input(|i| i.key_pressed(Key::C)) && !ctx.egui_wants_keyboard_input() && self.now.is_some() {
-            self.toggle_captions();
-        }
+        self.overlays(&ctx);
         let page = self.page();
         let g = Glass::of(ui);
-        let ambient = match (&page, &self.ambient, &self.now) {
-            (Page::Watch(v), Some((id, tex)), Some(n)) if *id == v.id && n.video.id == v.id => Some((tex.id(), 1.0)),
-            (Page::Watch(_), ..) => None,
-            _ => self.hover_ambient.as_ref().map(|(id, tex)| {
-                let on = self.card_hovered && self.hover.as_ref().is_some_and(|(h, _)| h == id);
-                (tex.id(), ctx.animate_bool_with_time(egui::Id::unique("hover-tint"), on, 0.4))
-            }),
-        };
-        g.backdrop(ui.painter(), ctx.content_rect(), ambient.filter(|(_, a)| *a > 0.0));
-        self.card_hovered = false;
-        if self.fullscreen {
-            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::BLACK)).show(ui, |ui| {
-                let rect = ui.max_rect();
-                self.player_view(ui, rect, 0.0);
-            });
+        let win = ctx.content_rect();
+        // Closed while minimised, it was saved with no size: smaller than it can be made by hand.
+        // Closed in picture in picture, it was saved as that.
+        if win.width() < 500.0 && ctx.cumulative_frame_nr() < 20 && ctx.input(|i| i.viewport().minimized) != Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1360.0, 860.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(60.0, 40.0)));
+        }
+        if self.pip {
+            self.pip_view(ui, win);
             return;
         }
-        // Cinema mode: no rail, and the watch page runs edge to edge.
-        let cinema = self.settings.cinema && matches!(page, Page::Watch(_));
-        if !cinema {
-            egui::Panel::left("rail").resizable(false).show_separator_line(false).exact_size(88.0).frame(egui::Frame::NONE).show(ui, |ui| self.rail(ui));
+        if self.fullscreen {
+            ui.painter().rect_filled(win, 0.0, Color32::BLACK);
+            self.player_view(ui, win);
+            return;
         }
-        let side: i8 = if cinema { 0 } else { 22 };
-        egui::Panel::top("top").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, right: 18, top: 14, bottom: 10 })).show(ui, |ui| self.top_bar(ui));
-        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: side, right: side, top: 10, bottom: 0 })).show(ui, |ui| match &page {
+        let watching = matches!(page, Page::Watch(_));
+        let cinema = self.settings.cinema && watching;
+        // Theater view is plain: its band is black.
+        self.light(ui, &g, win, watching && !cinema);
+        let backdrop = std::mem::take(&mut self.backdrop);
+
+        let mut area = win.shrink(GAP);
+        if !cinema {
+            let open = self.settings.rail_open && !watching;
+            let (rail, rest) = area.split_left_right_at_x(area.left() + if open { 200.0 } else { 44.0 });
+            bare(ui, rail, |ui| self.rail(ui, open));
+            area = rest.with_min_x(rest.left() + GAP);
+        }
+        let mut side = None;
+        if watching && !cinema && win.width() >= watch::SIDE_FROM {
+            let (rest, s) = area.split_left_right_at_x(area.right() - watch::SIDE_W);
+            side = Some(s);
+            area = rest.with_max_x(rest.right() - GAP);
+        }
+        self.top_row(ui, area.with_max_y(area.top() + 44.0));
+        area.min.y += 44.0 + GAP;
+        area.max.y = win.bottom();
+        if let (true, Page::Watch(v)) = (cinema, &page) {
+            // Theater view: edge to edge, no panel.
+            let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_x_y_ranges(win.x_range(), area.top()..=win.bottom())));
+            child.set_clip_rect(child.max_rect());
+            self.cinema_page(&mut child, v);
+            self.backdrop = backdrop;
+            return;
+        }
+        bare(ui, area, |ui| match &page {
             Page::Home => self.home(ui),
-            Page::Search(q) => {
-                ui.label(RichText::new(format!("Results for \u{201c}{q}\u{201d}")).font(glass::semibold(20.0)).color(g.text));
-                ui.add_space(12.0);
-                self.list_view(ui, None);
-            }
-            Page::Watch(v) => self.watch_page(ui, v),
+            Page::Search(q) => self.search_page(ui, q),
+            Page::Playlist { title, .. } => self.playlist_page(ui, title),
+            Page::Feed(name, _) => self.list_view(ui, |_, ui, _| {
+                pad(ui, |ui| {
+                    ui.add_space(20.0);
+                    ui.heading(*name);
+                    ui.add_space(14.0);
+                });
+            }),
+            Page::Watch(v) => self.watch_page(ui, v, side.is_some(), &backdrop),
+            Page::Short(v) => self.short_page(ui, v, &backdrop),
             Page::Channel { name, .. } => self.channel_page(ui, name),
             Page::Saved => self.library(ui, true),
             Page::History => self.library(ui, false),
             Page::Settings => self.settings_page(ui),
         });
-        if !matches!(page, Page::Watch(_)) {
+        if !watching && !matches!(page, Page::Short(_)) {
+            backdrop.fade_top(ui.painter(), area);
+        }
+        if let (Some(rect), Page::Watch(v)) = (side, &page) {
+            bare(ui, rect, |ui| self.side_panel(ui, v));
+            backdrop.fade_top(ui.painter(), rect.with_min_y(rect.top() + watch::TABS_H));
+        }
+        self.backdrop = backdrop;
+        if !watching && !matches!(page, Page::Short(_)) {
             self.mini_player(&ctx);
         }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        for (key, value) in [("history", serde_json::to_string(&self.history)), ("saved", serde_json::to_string(&self.saved)), ("settings", serde_json::to_string(&self.settings))] {
+        for (key, value) in [("history", serde_json::to_string(&self.history)), ("saved", serde_json::to_string(&self.saved)), ("pinned", serde_json::to_string(&self.pinned)), ("left", serde_json::to_string(&self.left)), ("recent", serde_json::to_string(&self.recent)), ("settings", serde_json::to_string(&self.settings))] {
             if let Ok(v) = value {
                 storage.set_string(key, v);
             }
@@ -1474,119 +1261,161 @@ impl eframe::App for App {
 
 // ---------------------------------------------------------------------- widgets
 
-fn of_ctx(ctx: &egui::Context) -> Glass {
-    glass::of(ctx.global_style().visuals.dark_mode)
+/// `add`, in from the panel's sides.
+fn pad<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(PAD as i8, 0)).show(ui, add).inner
 }
 
-fn section(ui: &mut Ui, g: &Glass, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(title).font(glass::semibold(15.0)).color(g.weak));
-    ui.add_space(6.0);
-    g.card(ui, 20, 18, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui);
-    });
-    ui.add_space(20.0);
+/// Draws `add` in `rect`, and nothing outside it.
+fn bare(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui)) {
+    let mut child = ui.new_child(UiBuilder::new().id_salt(("bare", rect.min.x as i32)).max_rect(rect));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    add(&mut child);
 }
 
-/// A rail destination: the icon in a pill (the container colour when current), the label under.
-fn rail_item(ui: &mut Ui, g: &Glass, rect: Rect, glyph: &str, label: &str, on: bool) -> egui::Response {
-    let resp = ui.interact(rect, ui.scope_id().with(("rail", label)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let pill = Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), vec2(56.0, 32.0));
+/// A row of the rail: what `mark` draws, and the label when the rail is `open`.
+fn rail_item(ui: &mut Ui, g: &Glass, rect: Rect, label: &str, on: bool, open: bool, mark: impl FnOnce(&Ui, egui::Pos2, Color32)) -> egui::Response {
+    let resp = named(ui.interact(rect, ui.scope_id().with(("rail", label)), Sense::click()), label);
     if on {
-        ui.painter().rect_filled(pill, 16.0, g.container);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(pill, 16.0, g.text.gamma_multiply(0.08));
+        ui.painter().rect_filled(rect, 22.0, g.hov);
     }
-    let color = if on { g.on_container } else { g.text };
-    ui.painter().text(pill.center(), Align2::CENTER_CENTER, glyph, FontId::new(19.0, egui::FontFamily::Name("icons".into())), color);
-    let font = if on { glass::semibold(12.0) } else { FontId::proportional(12.0) };
-    ui.painter().text(pos2(rect.center().x, pill.bottom() + 12.0), Align2::CENTER_CENTER, label, font, if on { g.text } else { g.weak });
+    g.state(ui.painter(), rect, 22.0, g.text, &resp);
+    let ink = if on || resp.hovered() { g.text } else { g.weak };
+    mark(ui, pos2(rect.left() + 22.0, rect.center().y), ink);
+    if !open {
+        return resp.on_hover_text(label);
+    }
+    let mut job = LayoutJob::simple_singleline(label.to_owned(), glass::semibold(14.0), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 90.0);
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(rect.left() + 50.0, rect.center().y - galley.size().y / 2.0), galley, ink);
     resp
 }
 
-/// Cards in as many columns as fit: the one clicked, and the one under the pointer.
-fn grid(ui: &mut Ui, items: &[Video]) -> (Option<Video>, Option<String>) {
+/// A channel's round picture, over its first letter until (or unless) there is one.
+fn avatar(ui: &Ui, url: &str, name: &str, center: egui::Pos2, size: f32) {
+    const COLOURS: [Color32; 5] = [Color32::from_rgb(0xFF, 0x6F, 0xB1), Color32::from_rgb(0xFF, 0x9A, 0x62), Color32::from_rgb(0x4E, 0xC9, 0xC0), Color32::from_rgb(0xE6, 0xBC, 0x7E), Color32::from_rgb(0xA7, 0x8B, 0xFA)];
+    ui.painter().circle_filled(center, size / 2.0, COLOURS[name.bytes().map(usize::from).sum::<usize>() % COLOURS.len()]);
+    let letter: String = name.chars().find(|c| c.is_alphanumeric()).into_iter().flat_map(char::to_uppercase).collect();
+    ui.painter().text(center, Align2::CENTER_CENTER, letter, glass::semibold(size * 0.42), INK);
+    if !url.is_empty() {
+        egui::Image::new(url).show_loading_spinner(false).corner_radius((size / 2.0) as u8).paint_at(ui, Rect::from_center_size(center, vec2(size, size)));
+    }
+}
+
+/// What the pointer did on a list's cards.
+#[derive(Default)]
+struct Hits {
+    open: Option<Video>,
+    /// Onto Watch later, or off it.
+    save: Option<Video>,
+    /// Into the queue; true: at its front.
+    queue: Option<(Video, bool)>,
+    hovered: Option<String>,
+}
+
+/// Cards in as many columns as fit. `saved` is what Watch later holds.
+fn grid(ui: &mut Ui, items: &[Video], saved: &[Video], hits: &mut Hits) {
     let w = ui.available_width();
-    let cols = ((w + GAP) / (CARD_MIN + GAP)).floor().max(1.0) as usize;
-    let card_w = (w - GAP * (cols - 1) as f32) / cols as f32;
-    let (mut picked, mut hovered) = (None, None);
+    let card_w = browse::card_width(w, items);
+    let cols = ((w + CARD_GAP) / (card_w + CARD_GAP)).round() as usize;
     for row in items.chunks(cols) {
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
+            ui.spacing_mut().item_spacing.x = CARD_GAP;
             for v in row {
-                let r = card(ui, v, card_w);
-                if r.hovered() {
-                    hovered = Some(v.id.clone());
-                }
-                if r.clicked() {
-                    picked = Some(v.clone());
-                }
+                card(ui, v, card_w, saved, hits);
             }
         });
-        ui.add_space(GAP);
+        ui.add_space(CARD_GAP);
     }
-    (picked, hovered)
 }
 
-/// The related videos as compact rows: the one clicked, and the one under the pointer.
-fn related_list(ui: &mut Ui, items: &[Video]) -> (Option<Video>, Option<String>) {
+fn card(ui: &mut Ui, v: &Video, w: f32, saved: &[Video], hits: &mut Hits) {
     let g = Glass::of(ui);
-    let (mut picked, mut hovered) = (None, None);
-    for v in items {
-        let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 104.0), Sense::click());
-        if resp.hovered() {
-            ui.painter().rect_filled(rect.expand(4.0), 16.0, g.hover);
-            hovered = Some(v.id.clone());
-        }
-        let thumb_rect = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(170.0, 96.0));
-        thumb(ui, v, thumb_rect, 12);
-        let text = Rect::from_min_max(pos2(thumb_rect.right() + 12.0, rect.top() + 4.0), rect.max - vec2(4.0, 4.0));
-        let mut child = ui.new_child(UiBuilder::new().max_rect(text));
-        child.spacing_mut().item_spacing.y = 3.0;
-        child.label(title_job(&child, &v.title, 14.5, g.text));
-        child.label(RichText::new(&v.channel).color(g.weak).size(12.5));
-        child.label(RichText::new(&v.meta).color(g.weak).size(12.5));
-        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            picked = Some(v.clone());
-        }
-        ui.add_space(6.0);
+    let thumb_h = browse::picture_height(v.kind == Kind::Short, w);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, thumb_h + CARD_TEXT), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
     }
-    (picked, hovered)
+    let resp = named(resp, &v.title);
+    // Not `hovered`: the menu's button is part of the card.
+    if resp.contains_pointer() && matches!(v.kind, Kind::Video | Kind::Short) {
+        hits.hovered = Some(v.id.clone());
+    }
+    browse::quiet_hover(ui, &g, rect.expand(8.0), glass::radius() + 4.0, &resp);
+    if resp.clicked() {
+        hits.open = Some(v.clone());
+    }
+    let pic = Rect::from_min_size(rect.min, vec2(w, thumb_h));
+    if v.kind == Kind::Channel {
+        // As round as on its page, its name under it in the middle.
+        avatar(ui, &v.pic, &v.title, pic.center(), thumb_h * 0.86);
+        let mut text = ui.new_child(UiBuilder::new().max_rect(rect.with_min_y(pic.bottom() + 12.0)).layout(Layout::top_down(Align::Center)));
+        text.style_mut().interaction.selectable_labels = false;
+        text.spacing_mut().item_spacing.y = 3.0;
+        text.add(egui::Label::new(RichText::new(&v.title).font(glass::semibold(15.0)).color(g.text)).truncate());
+        text.add(egui::Label::new(RichText::new(&v.meta).color(g.weak).size(13.0)).truncate());
+        return;
+    }
+    thumb(ui, v, pic, glass::radius() as u8);
+    let top = rect.top() + thumb_h + 12.0;
+    let mut text = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right() - 34.0, rect.bottom()))).layout(Layout::top_down(Align::Min)));
+    // Text that can be selected would take the card's clicks.
+    text.style_mut().interaction.selectable_labels = false;
+    text.spacing_mut().item_spacing.y = 3.0;
+    text.label(title_job(&text, &v.title, 15.0, g.text));
+    browse::byline(&mut text, &g, v, hits);
+    let dots = Rect::from_min_size(pos2(rect.right() - 30.0, top - 4.0), vec2(32.0, 32.0));
+    card_menu(ui, v, saved, hits, &resp, dots);
 }
 
-fn card(ui: &mut Ui, v: &Video, w: f32) -> egui::Response {
+/// The dots at `dots`, shown while the card `resp` is under the pointer, and their menu.
+fn card_menu(ui: &mut Ui, v: &Video, saved: &[Video], hits: &mut Hits, resp: &egui::Response, dots: Rect) {
     let g = Glass::of(ui);
-    let thumb_h = w * 9.0 / 16.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, thumb_h + 92.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect.expand(8.0), 20.0, g.hover);
+    // Over the card, so its clicks are its own.
+    let more = named(ui.interact(dots, resp.id.with("more"), Sense::click()), "More options");
+    g.state(ui.painter(), dots, 16.0, g.text, &more);
+    if resp.contains_pointer() || more.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more)) {
+        paint_icon(ui, icon::MORE, dots.center(), 20.0, g.weak);
     }
-    thumb(ui, v, Rect::from_min_size(rect.min, vec2(w, thumb_h)), 14);
-    let text = Rect::from_min_max(pos2(rect.left() + 4.0, rect.top() + thumb_h + 12.0), rect.max);
-    let mut child = ui.new_child(UiBuilder::new().max_rect(text));
-    child.horizontal_top(|ui| {
-        if !v.avatar.is_empty() {
-            ui.add(egui::Image::new(&v.avatar).fit_to_exact_size(vec2(36.0, 36.0)).corner_radius(18));
+    egui::Popup::menu(&more).show(|ui| {
+        let list = v.kind == Kind::Playlist;
+        let url = format!("https://www.youtube.com/{}={}", if list { "playlist?list" } else { "watch?v" }, v.id);
+        if !list {
+            if ui.button("Play next").clicked() {
+                hits.queue = Some((v.clone(), true));
+            }
+            if ui.button("Add to queue").clicked() {
+                hits.queue = Some((v.clone(), false));
+            }
         }
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            ui.label(title_job(ui, &v.title, 15.0, g.text));
-            ui.label(RichText::new(&v.channel).color(g.weak).size(13.0));
-            ui.label(RichText::new(&v.meta).color(g.weak).size(13.0));
-        });
+        if !list && ui.button(if saved.iter().any(|s| s.id == v.id) { "Remove from Watch later" } else { "Watch later" }).clicked() {
+            hits.save = Some(v.clone());
+        }
+        if ui.button("Open in browser").clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
+        }
+        if ui.button("Copy link").clicked() {
+            ui.ctx().copy_text(url);
+        }
     });
-    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn thumb(ui: &mut Ui, v: &Video, rect: Rect, radius: u8) {
-    egui::Image::new(v.thumb()).uv(THUMB_UV).corner_radius(radius).paint_at(ui, rect);
-    Glass::of(ui).rim(ui.painter(), rect, radius as f32);
+    if v.pic.is_empty() {
+        browse::picture(ui, &v.thumb(), THUMB_UV, rect, radius);
+    } else {
+        browse::picture(ui, &v.pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), rect, radius);
+    }
     if !v.length.is_empty() {
         let galley = ui.painter().layout_no_wrap(v.length.clone(), glass::semibold(12.0), Color32::WHITE);
-        let badge = Rect::from_min_size(rect.right_bottom() - galley.size() - vec2(18.0, 14.0), galley.size() + vec2(12.0, 6.0));
-        ui.painter().rect_filled(badge, 8.0, OVER_VIDEO.fill);
-        ui.painter().galley(badge.min + vec2(6.0, 3.0), galley, Color32::WHITE);
+        let badge = Rect::from_min_size(rect.right_bottom() - galley.size() - vec2(18.0, 12.0), galley.size() + vec2(12.0, 6.0));
+        let badge = if v.kind == Kind::Playlist { badge.with_min_x(badge.left() - 18.0) } else { badge };
+        ui.painter().rect_filled(badge, 6.0, Color32::from_black_alpha(190));
+        if v.kind == Kind::Playlist {
+            paint_icon(ui, icon::PLAYLIST, badge.left_center() + vec2(12.0, 0.5), 14.0, Color32::WHITE);
+        }
+        ui.painter().galley(badge.max - galley.size() - vec2(6.0, 3.0), galley, Color32::WHITE);
     }
 }
 
@@ -1596,117 +1425,9 @@ fn title_job(ui: &Ui, title: &str, size: f32, color: Color32) -> LayoutJob {
     job
 }
 
-/// How far through `dur` the time `t` is, 0 to 1.
-fn frac(t: f64, dur: f64) -> f32 {
-    if dur > 0.0 { (t / dur).clamp(0.0, 1.0) as f32 } else { 0.0 }
-}
-
-/// Material's expressive seek bar: a thick track, played in `accent`, a gap either side of an
-/// upright white handle, read ahead brighter than the rest, SponsorBlock's parts in green.
-/// Where it was dragged or clicked to, once let go.
-fn seek_bar(ui: &mut Ui, pos: f64, dur: f64, buffered: f64, segments: &[(f64, f64)], accent: Color32) -> Option<f64> {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click_and_drag());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let at = resp.interact_pointer_pos().map(|p| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64);
-    let played = match at {
-        Some(f) if resp.dragged() => f as f32,
-        _ => frac(pos, dur),
-    };
-    let active = resp.hovered() || resp.dragged();
-    let h = if active { 16.0 } else { 12.0 };
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
-    let x = |f: f32| track.left() + track.width() * f;
-    let (head, gap, end) = (x(played), 4.0, (h / 2.0) as u8);
-    let part = |a: f32, b: f32| Rect::from_min_max(pos2(a, track.top()), pos2(b, track.bottom()));
-    let p = ui.painter();
-    let (left, right) = (head - gap - 2.0, head + gap + 2.0);
-    if right < track.right() {
-        p.rect_filled(part(right, track.right()), egui::CornerRadius { nw: 2, sw: 2, ne: end, se: end }, Color32::from_white_alpha(55));
-        let read = x(frac(buffered, dur));
-        if read > right {
-            p.rect_filled(part(right, read.min(track.right())), egui::CornerRadius { nw: 2, sw: 2, ne: 2, se: 2 }, Color32::from_white_alpha(80));
-        }
-    }
-    if left > track.left() {
-        p.rect_filled(part(track.left(), left), egui::CornerRadius { nw: end, sw: end, ne: 2, se: 2 }, accent);
-    }
-    // SponsorBlock's parts on the track, kept out of the gap round the handle.
-    for (s, e) in segments {
-        let (s, e) = (x(frac(*s, dur)), x(frac(*e, dur)));
-        for (a, b) in [(s, e.min(left)), (s.max(right), e)] {
-            if b > a {
-                p.rect_filled(part(a, b), 2.0, Color32::from_rgb(0, 212, 0));
-            }
-        }
-    }
-    p.rect_filled(Rect::from_center_size(pos2(head, track.center().y), vec2(4.0, h + 10.0)), 2.0, Color32::WHITE);
-    if let Some(hover) = resp.hover_pos().filter(|_| dur > 0.0) {
-        let t = ((hover.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * dur;
-        let galley = p.layout_no_wrap(hms(t), FontId::proportional(12.5), Color32::WHITE);
-        let tip = Rect::from_center_size(pos2(hover.x, rect.top() - 26.0), galley.size() + vec2(14.0, 6.0));
-        OVER_VIDEO.paint(p, tip, tip.height() / 2.0, OVER_VIDEO.fill);
-        p.galley(tip.min + vec2(7.0, 3.0), galley, Color32::WHITE);
-    }
-    let done = resp.drag_stopped() || resp.clicked();
-    at.filter(|_| done && dur > 0.0).map(|f| f * dur).map(|t| t.min(dur - 0.5))
-}
-
-/// Smoked glass for the control bar over the video.
-const FROST: Color32 = Color32::from_rgba_premultiplied(22, 22, 24, 110);
-
-/// A thin volume bar like the seek bar, `width` wide (none at 0). The new level while it is
-/// pressed or dragged.
-fn volume_bar(ui: &mut Ui, vol: f64, width: f32) -> Option<f64> {
-    if width < 1.0 {
-        return None;
-    }
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click_and_drag());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 12.0, 4.0));
-    let level = resp.interact_pointer_pos().map(|p| ((p.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * 100.0);
-    let x = track.left() + track.width() * (level.unwrap_or(vol) / 100.0) as f32;
-    let p = ui.painter();
-    p.rect_filled(track, 2.0, Color32::from_white_alpha(60));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2.0, Color32::WHITE);
-    if resp.hovered() || resp.dragged() {
-        p.circle_filled(pos2(x, track.center().y), 6.0, Color32::WHITE);
-    }
-    level.filter(|_| resp.is_pointer_button_down_on() || resp.clicked())
-}
-
-/// A dark fade up from the bottom of the video so the controls read over any picture.
-/// Its rows follow the rounded corners, so nothing spills past them.
-fn scrim(p: &egui::Painter, rect: Rect, radius: f32, height: f32) {
-    const ROWS: u32 = 24;
-    let mut m = egui::Mesh::default();
-    for i in 0..=ROWS {
-        let t = i as f32 / ROWS as f32;
-        let y = rect.bottom() - height * (1.0 - t);
-        let dy = y - (rect.bottom() - radius);
-        let inset = if dy > 0.0 { radius - (radius * radius - dy * dy).max(0.0).sqrt() } else { 0.0 };
-        let c = Color32::from_black_alpha((t.powf(1.5) * 190.0) as u8);
-        m.colored_vertex(pos2(rect.left() + inset, y), c);
-        m.colored_vertex(pos2(rect.right() - inset, y), c);
-        if i > 0 {
-            let k = 2 * i;
-            m.add_triangle(k - 2, k - 1, k);
-            m.add_triangle(k - 1, k + 1, k);
-        }
-    }
-    p.add(m);
-}
-
-fn quality_label(h: u32) -> String {
-    match h {
-        2160 => "4K".into(),
-        1440 => "1440p".into(),
-        0 => "Auto".into(),
-        h => format!("{h}p"),
-    }
-}
-
-fn pick_caption(s: &Streams) -> Option<&yt::Caption> {
-    s.captions.iter().find(|c| c.lang == "en").or(s.captions.first())
+/// The captions called `name`, else English, else whatever there is.
+fn pick_caption<'a>(s: &'a Streams, name: &str) -> Option<&'a yt::Caption> {
+    s.captions.iter().find(|c| c.name == name).or(s.captions.iter().find(|c| c.lang == "en")).or(s.captions.first())
 }
 
 /// `v` with the title, channel and avatar the watch page knows.
@@ -1714,11 +1435,11 @@ fn filled(v: &Video, w: &Watch) -> Video {
     Video { title: w.title.clone(), channel: w.channel.clone(), channel_id: w.channel_id.clone(), avatar: w.avatar.clone(), ..v.clone() }
 }
 
-/// The video's colours, a few pixels' worth: stretched over the window, a soft wash of them.
+/// The video's picture, a few pixels' worth.
 async fn ambient(http: &reqwest::Client, id: &str) -> anyhow::Result<egui::ColorImage> {
     let bytes = http.get(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")).timeout(Duration::from_secs(8)).send().await?.error_for_status()?.bytes().await?;
-    let img = image::load_from_memory(&bytes)?.resize_exact(10, 6, image::imageops::FilterType::Triangle).to_rgba8();
-    Ok(egui::ColorImage::from_rgba_unmultiplied([10, 6], img.as_raw()))
+    let img = image::load_from_memory(&bytes)?.resize_exact(16, 9, image::imageops::FilterType::Triangle).to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied([16, 9], img.as_raw()))
 }
 
 fn short(n: u64) -> String {
@@ -1727,11 +1448,6 @@ fn short(n: u64) -> String {
         1_000..1_000_000 => format!("{:.1}K", n as f64 / 1e3).replace(".0K", "K"),
         _ => format!("{:.1}M", n as f64 / 1e6).replace(".0M", "M"),
     }
-}
-
-fn hms(secs: f64) -> String {
-    let s = secs.max(0.0) as u64;
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
 /// The video in a youtube.com or youtu.be link, or a bare id.
@@ -1745,14 +1461,13 @@ fn video_id(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn seek_fraction_clamps() {
-        assert_eq!((super::frac(5.0, 0.0), super::frac(30.0, 20.0), super::frac(-3.0, 20.0), super::frac(5.0, 20.0)), (0.0, 1.0, 0.0, 0.25));
-    }
-
-    #[test]
     fn old_settings_load() {
         let s: super::Settings = serde_json::from_str(r#"{"volume":40.0,"theme":2}"#).unwrap();
         assert_eq!((s.volume, s.theme, s.accent, s.cinema), (40.0, 2, [0xF2, 0x1F, 0x2B], false));
+        assert_eq!((s.accent_from_video, s.rail_open, s.mini_corner), (true, false, 3));
+        assert!(s.look == Default::default());
+        let s: super::Settings = serde_json::from_str(r#"{"look":{"radius":4}}"#).unwrap();
+        assert_eq!((s.volume, s.look.radius, s.look.mini_scale()), (100.0, 4, 1.0));
     }
 
     #[test]

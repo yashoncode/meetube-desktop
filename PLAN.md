@@ -9,7 +9,7 @@ browser and no Electron, so it opens fast and stays small; libmpv plays the vide
 |:--|:--|:--|
 | Window and UI | eframe / egui 0.37 (glow) | One immediate mode UI on all three desktops |
 | Look | Liquid glass painted by egui | Translucent panels, a lit rim, soft shadows over a blurred backdrop |
-| Fonts and icons | Segoe UI, Segoe Fluent Icons, Nirmala UI from the system | Nothing bundled; Indian scripts render |
+| Fonts and icons | Schibsted Grotesk and SVG icons bundled; Segoe UI and Nirmala UI from the system behind them | Indian scripts render |
 | Network | reqwest over HTTP/2 + tokio, InnerTube JSON | No scraping, no browser |
 | Lists and pages | WEB client (`search`, `next`, `browse`) | Richest responses signed out |
 | Streams | visionOS client `/player` | Plain URLs for every format up to 4K, no signature, no PO token |
@@ -61,15 +61,19 @@ Window, search, Home, watch page, player, keys, history, `meetube <link>`.
 - System media controls (souvlaki), taskbar buttons, tray, global media keys.
 - Downloads up to 4K (video and audio fetched and muxed to MP4).
 - Discord Rich Presence.
-- Self update, Windows installer and portable zip, macOS dmg, Linux tar.gz and deb, a
-  GitHub release workflow.
+- Done: Windows installer and portable zip (`packaging/`), CI with a draft release on a tag, one
+  window, a log file.
+- Next: self update, code signing, macOS dmg (its player can't draw yet: `gl_proc` in `mpv.rs` is
+  EGL only), Linux tar.gz and deb.
 
 ## Layout
 
 ```
-src/main.rs    window, icon, tokio runtime
-src/app.rs     pages, player controls, mini player, input
-src/glass.rs   the glass look: colours, panels, switches, fonts, icons
-src/mpv.rs     libmpv loaded at run time, drawing into a texture
-src/yt.rs      InnerTube, SponsorBlock, Return YouTube Dislike
+src/main.rs      window, icon, tokio runtime, the settings' backup
+src/instance.rs  one window: a second start hands its link over
+src/report.rs    log file, panics, message box
+src/app.rs       pages and input; app/player.rs and app/watch.rs, the player and its page
+src/glass.rs     the glass look: colours, panels, switches, fonts, icons
+src/mpv.rs       libmpv loaded at run time, drawing into a texture
+src/yt.rs        InnerTube, SponsorBlock, Return YouTube Dislike
 ```

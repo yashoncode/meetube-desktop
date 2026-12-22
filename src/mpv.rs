@@ -20,6 +20,7 @@ const FORMAT_FLAG: c_int = 3;
 const FORMAT_DOUBLE: c_int = 5;
 const EVENT_NONE: c_int = 0;
 const EVENT_END_FILE: c_int = 7;
+const EVENT_FILE_LOADED: c_int = 8;
 const END_FILE_EOF: c_int = 0;
 const END_FILE_ERROR: c_int = 4;
 const RENDER_API_TYPE: c_int = 1;
@@ -193,12 +194,14 @@ pub struct Player {
     pub error: Option<String>,
     /// Where it was and how long it is, as last seen: tells a stream cut off from a real end.
     seen: (f64, f64),
+    /// The video asked for is the one mpv has: until then what it says is about the last one.
+    loaded: bool,
 }
 
 impl Player {
     /// Needs the window's GL context current (it is, during `App::ui`).
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
-        let api = API.get_or_init(|| Api::load().map_err(|e| format!("{LIB} is missing: {e}"))).as_ref().map_err(Clone::clone)?;
+        let api = API.get_or_init(|| Api::load().map_err(|e| format!("The video player, {LIB}, didn't load. It belongs next to the app, and needs a graphics driver with Vulkan. ({e})"))).as_ref().map_err(Clone::clone)?;
         // SAFETY: the calls follow client.h and render.h: options before initialize, the render
         // context created on the thread whose GL context is current, freed before the handle.
         unsafe {
@@ -233,11 +236,12 @@ impl Player {
                 return Err(format!("mpv can't draw in this window: {}", error(api, r)));
             }
             (api.render_context_set_update_callback)(render, Some(repaint), wake_ptr);
-            Ok(Self { api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0) })
+            Ok(Self { api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0), loaded: false })
         }
     }
 
-    fn command(&self, args: &[&str]) {
+    /// Whether mpv took it.
+    pub fn command(&self, args: &[&str]) -> bool {
         let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
         let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).chain([null()]).collect();
         // SAFETY: a NULL-terminated array of C strings that outlive the call.
@@ -245,14 +249,17 @@ impl Player {
         if r < 0 {
             log::warn!("mpv: {}: {}", args[0], error(self.api, r));
         }
+        r >= 0
     }
 
-    pub fn set(&self, name: &str, value: &str) {
+    /// Whether mpv took it.
+    pub fn set(&self, name: &str, value: &str) -> bool {
         // SAFETY: two C strings that outlive the call.
         let r = unsafe { (self.api.set_property_string)(self.mpv, cstr(name).as_ptr(), cstr(value).as_ptr()) };
         if r < 0 {
             log::warn!("mpv: {name}={value}: {}", error(self.api, r));
         }
+        r >= 0
     }
 
     fn get<T: Default>(&self, name: &str, format: c_int) -> Option<T> {
@@ -287,6 +294,7 @@ impl Player {
     pub fn load(&mut self, video: &str, audio: &str, at: f64) {
         self.error = None;
         self.seen = (at, 0.0);
+        self.loaded = false;
         self.command(&["change-list", "audio-files", "clr", ""]);
         self.command(&["change-list", "audio-files", "append", audio]);
         self.command(&["loadfile", video, "replace", "-1", &format!("start={at:.2}")]);
@@ -331,7 +339,25 @@ impl Player {
     }
 
     pub fn ended(&self) -> bool {
-        self.error.is_none() && self.get_flag("eof-reached")
+        self.loaded && self.error.is_none() && self.get_flag("eof-reached")
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.loaded
+    }
+
+    pub fn looped(&self) -> bool {
+        self.get_string("loop-file").is_some_and(|l| l != "no")
+    }
+
+    pub fn set_loop(&self, on: bool) {
+        self.set("loop-file", if on { "inf" } else { "no" });
+    }
+
+    /// So many frames on, or back. A seek: mpv's own frame-step leaves it playing until the next
+    /// frame is drawn, which held down never settles.
+    pub fn step(&self, frames: f64) {
+        self.seek_by(frames / self.get_f64("container-fps").filter(|f| *f > 0.0).unwrap_or(30.0));
     }
 
     /// Where the video was when it last played.
@@ -340,12 +366,28 @@ impl Player {
     }
 
     pub fn seek(&self, to: f64) {
-        self.command(&["seek", &format!("{:.3}", to.max(0.0)), "absolute"]);
+        self.seek_as(to.max(0.0), "absolute");
+    }
+
+    /// Presses in quick succession add up.
+    pub fn seek_by(&self, by: f64) {
+        self.seek_as(by, "relative+exact");
+    }
+
+    fn seek_as(&self, secs: f64, how: &str) {
+        // mpv pauses at the end; off it again, the video plays.
+        let ended = self.ended();
+        self.command(&["seek", &format!("{secs:.3}"), how]);
+        if ended {
+            self.set_paused(false);
+        }
     }
 
     /// Takes in what mpv has to say; keeps the reason a video failed.
     pub fn poll(&mut self) {
-        if let (Some(p), Some(d)) = (self.get_f64("time-pos"), self.get_f64("duration")) {
+        if self.loaded
+            && let (Some(p), Some(d)) = (self.get_f64("time-pos"), self.get_f64("duration"))
+        {
             self.seen = (p, d);
         }
         loop {
@@ -353,6 +395,7 @@ impl Player {
             let e = unsafe { &*(self.api.wait_event)(self.mpv, 0.0) };
             match e.id {
                 EVENT_NONE => break,
+                EVENT_FILE_LOADED => self.loaded = true,
                 EVENT_END_FILE if !e.data.is_null() => {
                     // SAFETY: an END_FILE event's data is an mpv_event_end_file.
                     let end = unsafe { &*(e.data as *const EndFile) };
@@ -419,6 +462,29 @@ impl Player {
         }
     }
 
+    /// The picture last drawn, a few pixels' worth: a small level of its own mipmaps, read back.
+    pub fn colours(&mut self, gl: &glow::Context) -> Option<egui::ColorImage> {
+        let t = self.target.as_ref()?;
+        let level = (t.size[0].max(t.size[1]) / 16).max(1).ilog2();
+        let [w, h] = t.size.map(|s| (s >> level).max(1));
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        // SAFETY: as in `render`; `px` holds the whole level, and the texture is put back to its first.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(t.tex));
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t.tex), level as i32);
+            let whole = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+            if whole {
+                gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+                gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+            }
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t.tex), 0);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            whole.then(|| egui::ColorImage::from_rgb([w as usize, h as usize], &px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>()))
+        }
+    }
+
     /// Frees mpv's GL side; call while the GL context is current (`App::on_exit`).
     pub fn destroy(&mut self, gl: Option<&glow::Context>) {
         // SAFETY: the render context goes before the handle, as render.h requires.
@@ -442,5 +508,31 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.destroy(None);
+    }
+}
+
+/// Runs the file `from` through the filters `af` into the WAV `to`, as fast as it goes, unheard.
+#[cfg(test)]
+pub fn process(af: &str, from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    let api = API.get_or_init(|| Api::load().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)?;
+    // SAFETY: as in `Player::new`: options, then initialize, then commands, on a handle of its own.
+    unsafe {
+        let mpv = (api.create)();
+        for (k, v) in [("vo", "null"), ("ao", "pcm"), ("ao-pcm-file", &to.to_string_lossy()), ("audio-format", "float"), ("idle", "yes"), ("af", af)] {
+            if (api.set_option_string)(mpv, cstr(k).as_ptr(), cstr(v).as_ptr()) < 0 {
+                return Err(format!("{k}={v}"));
+            }
+        }
+        (api.initialize)(mpv);
+        let (load, file) = (cstr("loadfile"), cstr(&from.to_string_lossy()));
+        (api.command)(mpv, [load.as_ptr(), file.as_ptr(), null()].as_mut_ptr());
+        loop {
+            let e = &*(api.wait_event)(mpv, 20.0);
+            if e.id == EVENT_END_FILE || e.id == EVENT_NONE {
+                let ok = e.id == EVENT_END_FILE && (*(e.data as *const EndFile)).reason == END_FILE_EOF;
+                (api.terminate_destroy)(mpv);
+                return if ok { Ok(()) } else { Err("it didn't play".into()) };
+            }
+        }
     }
 }

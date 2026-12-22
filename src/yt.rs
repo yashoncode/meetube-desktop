@@ -7,9 +7,12 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+use crate::session::{ORIGIN, Session};
 
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const WEB_VERSION: &str = "2.20261101.00.00";
@@ -17,14 +20,28 @@ pub const VISION_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) Appl
 /// Search filter: sorted by views, uploaded this week. Home's topic chips.
 pub const POPULAR_THIS_WEEK: &str = "CAMSAggD";
 
+/// What a card stands for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Kind {
+    #[default]
+    Video,
+    Short,
+    Channel,
+    Playlist,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Video {
+    pub kind: Kind,
+    /// The picture of what isn't a plain video, whose own follows from its id.
+    pub pic: String,
     pub id: String,
     pub title: String,
     pub channel: String,
     pub channel_id: String,
     pub avatar: String,
-    /// "12:34", empty for live.
+    /// "12:34", "LIVE", or a playlist's "30 videos".
     pub length: String,
     /// "1.2M views · 3 days ago".
     pub meta: String,
@@ -56,29 +73,20 @@ pub struct Watch {
     pub subs: String,
     pub views: String,
     pub date: String,
-    pub description: String,
+    pub extra: crate::yt_watch::Extra,
     pub related: Vec<Video>,
-    /// Where the comments start, and how many there are ("5,243").
+    /// Where the comments start.
     pub comments: Option<String>,
-    pub comment_count: String,
+    /// What the account made of it: liked (or disliked), and subscribed to its channel.
+    pub liked: Option<bool>,
+    pub subscribed: bool,
 }
 
-pub struct Comment {
-    pub author: String,
+/// Who is signed in.
+pub struct Account {
+    pub name: String,
+    pub handle: String,
     pub avatar: String,
-    pub text: String,
-    pub time: String,
-    pub likes: String,
-    pub replies: String,
-}
-
-pub struct Channel {
-    pub title: String,
-    pub avatar: String,
-    pub banner: String,
-    /// "@handle", "2.68M subscribers", "6.1K videos".
-    pub meta: Vec<String>,
-    pub videos: Page,
 }
 
 pub struct Caption {
@@ -98,17 +106,34 @@ pub struct Segment {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoStream {
     pub url: String,
+    /// As YouTube names it, "1080p": see [`quality`].
     pub height: u32,
     pub fps: u32,
     /// "avc1", "vp9" or "av01".
     pub codec: String,
 }
 
+/// One language of the sound.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioTrack {
+    /// The best (Opus, itag 251, else AAC, 140), and the smallest for slow lines.
+    pub url: String,
+    pub small_url: String,
+    /// "en-US.4", and "English (US) original"; empty when the video has the one track.
+    pub id: String,
+    pub name: String,
+    /// "original", "dubbed", "dubbed-auto" (YouTube's own voice), "descriptive".
+    pub kind: String,
+    pub default: bool,
+    /// How much louder than YouTube's normal level, in dB.
+    pub loudness: f64,
+}
+
 pub struct Streams {
     /// Every rendition, tallest first.
     pub videos: Vec<VideoStream>,
-    /// Opus (itag 251) where there is one, else AAC (140).
-    pub audio_url: String,
+    /// The sound, the video's own language first. Never empty.
+    pub audio: Vec<AudioTrack>,
     pub captions: Vec<Caption>,
     /// The same call's HLS master playlist, for networks that cut the direct links off at
     /// 1 MiB (HLS asks for a few seconds at a time). None once these streams are the HLS ones.
@@ -116,6 +141,14 @@ pub struct Streams {
 }
 
 impl Streams {
+    /// The sound to play: the track picked for this video, else a dub in `lang` ("" is the
+    /// original; YouTube's own voices only when `auto`), else the original.
+    pub fn audio(&self, picked: Option<&str>, lang: &str, auto: bool) -> &AudioTrack {
+        let speaks = |a: &&AudioTrack| !lang.is_empty() && a.id.split(['.', '-']).next() == Some(lang) && (a.default || a.kind == "original" || a.kind == "dubbed" || (auto && a.kind == "dubbed-auto"));
+        let own = picked.and_then(|p| self.audio.iter().find(|a| a.id == p));
+        own.or_else(|| self.audio.iter().find(speaks)).unwrap_or(&self.audio[0])
+    }
+
     /// The tallest at most `max_height` (the smallest there is, if none). Of those as tall:
     /// H.264 up to 1080p (every GPU decodes it), VP9 above (then AV1), and the higher frame rate.
     pub fn pick(&self, max_height: u32) -> Option<&VideoStream> {
@@ -143,12 +176,32 @@ impl Streams {
 pub struct Yt {
     pub http: reqwest::Client,
     visitor: Arc<tokio::sync::OnceCell<String>>,
+    pub session: Session,
+    /// YouTube has answered this session as an account: when it stops, the session is over.
+    proven: Arc<AtomicBool>,
+}
+
+/// Sends `req`, once more if it's turned away: YouTube now and then answers 403 to what it accepts a moment later.
+async fn send(req: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
+    let again = req.try_clone();
+    let r = req.send().await;
+    let refused = match &r {
+        Ok(r) => r.status() == reqwest::StatusCode::FORBIDDEN || r.status().is_server_error(),
+        Err(e) => e.is_connect(),
+    };
+    match again {
+        Some(again) if refused => {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            again.send().await
+        }
+        _ => r,
+    }
 }
 
 impl Yt {
     pub fn new() -> Self {
         let http = reqwest::Client::builder().gzip(true).connect_timeout(Duration::from_secs(8)).pool_idle_timeout(Duration::from_secs(90)).build().expect("an HTTP client");
-        Self { http, visitor: Default::default() }
+        Self { http, visitor: Default::default(), session: Session::load(), proven: Default::default() }
     }
 
     /// Visitor data and a warm connection, before the first click needs them.
@@ -158,7 +211,7 @@ impl Yt {
         }
     }
 
-    async fn visitor(&self) -> anyhow::Result<&str> {
+    pub(crate) async fn visitor(&self) -> anyhow::Result<&str> {
         let v = self
             .visitor
             .get_or_try_init(|| async {
@@ -169,24 +222,143 @@ impl Yt {
         Ok(v)
     }
 
-    async fn post(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
-        Ok(self
-            .http
-            .post(format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"))
-            .header("User-Agent", WEB_UA)
-            .header("Origin", "https://www.youtube.com")
-            .timeout(Duration::from_secs(10))
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+    pub(crate) async fn post(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
+        let req = self.http.post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false")).header("User-Agent", WEB_UA).header("Origin", ORIGIN).timeout(Duration::from_secs(10)).json(&body);
+        Ok(send(req).await?.error_for_status()?.json().await?)
     }
 
-    async fn web(&self, endpoint: &str, mut body: Value) -> anyhow::Result<Value> {
+    pub(crate) async fn web(&self, endpoint: &str, mut body: Value) -> anyhow::Result<Value> {
+        if self.session.signed_in() {
+            let answer = self.ask(endpoint, body).await?;
+            if answer.as_ref().is_none_or(logged_out) {
+                self.refused(endpoint).await;
+            } else {
+                self.proven.store(true, Ordering::Relaxed);
+            }
+            return answer.ok_or_else(|| anyhow::anyhow!("YouTube asks to sign in again"));
+        }
         body["context"] = web_context(self.visitor().await?);
         self.post(endpoint, body).await
+    }
+
+    /// YouTube's answer to the account; None when it refuses the session outright.
+    async fn ask(&self, endpoint: &str, mut body: Value) -> anyhow::Result<Option<Value>> {
+        let visitor = self.visitor().await?;
+        body["context"] = web_context(visitor);
+        let (cookies, authorization) = self.session.headers().ok_or_else(|| anyhow::anyhow!("signed out"))?;
+        let req = self.http.post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false")).header("X-Youtube-Client-Name", "1").header("X-Youtube-Client-Version", WEB_VERSION).header("X-Goog-Visitor-Id", visitor).json(&body);
+        let r = self.signed(req, &cookies, &authorization).await?;
+        if r.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(None);
+        }
+        Ok(Some(r.error_for_status()?.json().await?))
+    }
+
+    /// `endpoint` didn't know a session that worked until now. That can be a slip of YouTube's, so
+    /// it is over only when YouTube, asked whose it is, says nobody's each time. (A new one may
+    /// need a moment: see `account`.)
+    async fn refused(&self, endpoint: &str) {
+        if !self.proven.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        for wait in [0, 2000, 5000] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            match self.ask("account/account_menu", json!({})).await {
+                Ok(Some(r)) if !logged_out(&r) => {
+                    log::warn!("{endpoint}: answered as if signed out, but the session is good");
+                    return self.proven.store(true, Ordering::Relaxed);
+                }
+                Ok(_) => {}
+                // No answer is no proof.
+                Err(e) => {
+                    log::warn!("{endpoint}: answered as if signed out; asking again failed: {e:#}");
+                    return self.proven.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        log::warn!("{endpoint}: YouTube ended the session");
+        self.session.sign_out();
+    }
+
+    /// Sends `req`, which must be to youtube.com, as the account.
+    async fn signed(&self, req: reqwest::RequestBuilder, cookies: &str, authorization: &str) -> anyhow::Result<reqwest::Response> {
+        let r = req.header("User-Agent", WEB_UA).header("Origin", ORIGIN).header("X-Origin", ORIGIN).header("Referer", format!("{ORIGIN}/")).header("X-Goog-AuthUser", "0").header("Cookie", cookies).header("Authorization", authorization).timeout(Duration::from_secs(10));
+        let r = send(r).await?;
+        // A refusal clears cookies the session may still need.
+        if r.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(r);
+        }
+        self.session.renew(cookies, r.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()));
+        Ok(r)
+    }
+
+    // ------------------------------------------------------------------ the account
+
+    /// Asked a few times: just after signing in, the session takes a moment to count. One that still
+    /// doesn't is signed out.
+    pub async fn account(&self) -> anyhow::Result<Account> {
+        let mut last = Err(anyhow::anyhow!("YouTube didn't say whose account this is"));
+        for wait in [0, 1500, 1500] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            last = self.ask("account/account_menu", json!({})).await;
+            if let Some(a) = last.as_ref().ok().and_then(Option::as_ref).and_then(account) {
+                self.proven.store(true, Ordering::Relaxed);
+                return Ok(a);
+            }
+        }
+        if last?.is_none_or(|r| logged_out(&r)) {
+            log::warn!("YouTube doesn't know the session");
+            self.session.sign_out();
+        }
+        anyhow::bail!("YouTube didn't take the sign in")
+    }
+
+    /// One of the account's lists: "FEsubscriptions", "VLWL"...
+    pub async fn feed(&self, id: &str) -> anyhow::Result<Page> {
+        Ok(page(&self.web("browse", json!({"browseId": id})).await?))
+    }
+
+    /// Liked, disliked, or neither again.
+    pub async fn rate(&self, id: &str, liked: Option<bool>) -> anyhow::Result<()> {
+        let to = match liked {
+            Some(true) => "like/like",
+            Some(false) => "like/dislike",
+            None => "like/removelike",
+        };
+        self.change(to, json!({"target": {"videoId": id}})).await
+    }
+
+    pub async fn subscribe(&self, channel: &str, on: bool) -> anyhow::Result<()> {
+        self.change(if on { "subscription/subscribe" } else { "subscription/unsubscribe" }, json!({"channelIds": [channel]})).await
+    }
+
+    /// Onto the account's Watch later, or off it.
+    pub async fn watch_later(&self, id: &str, on: bool) -> anyhow::Result<()> {
+        let action = if on { json!({"action": "ACTION_ADD_VIDEO", "addedVideoId": id}) } else { json!({"action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": id}) };
+        let r = self.change_with("browse/edit_playlist", json!({"playlistId": "WL", "actions": [action]})).await?;
+        anyhow::ensure!(r["status"] != "STATUS_FAILED", "YouTube didn't change Watch later");
+        Ok(())
+    }
+
+    async fn change(&self, endpoint: &str, body: Value) -> anyhow::Result<()> {
+        self.change_with(endpoint, body).await.map(drop)
+    }
+
+    async fn change_with(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
+        let r = self.web(endpoint, body).await?;
+        anyhow::ensure!(self.session.signed_in(), "Sign in to YouTube again");
+        Ok(r)
+    }
+
+    /// Puts the video in the account's history, as the web player does when one starts.
+    pub async fn seen(&self, id: &str) -> anyhow::Result<()> {
+        let r = self.web("player", json!({"videoId": id})).await?;
+        let url = r.pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("nowhere to say so"))?;
+        // Given for s.youtube.com; the site itself takes it too, and the session goes nowhere else.
+        let query = url.split_once("/api/stats/playback?").map(|(_, q)| q).ok_or_else(|| anyhow::anyhow!("an address of another kind"))?;
+        let Some((cookies, authorization)) = self.session.headers() else { return Ok(()) };
+        self.signed(self.http.get(format!("{ORIGIN}/api/stats/playback?{query}&ver=2&cpn={}", nonce())), &cookies, &authorization).await?.error_for_status()?;
+        Ok(())
     }
 
     /// `params`: a search filter such as [`POPULAR_THIS_WEEK`]. `cont`: the next page of an earlier search.
@@ -208,13 +380,15 @@ impl Yt {
         });
         let owner = &secondary["owner"]["videoOwnerRenderer"];
         let mut comments = None;
-        let mut comment_count = String::new();
         walk(&r, &mut |k, v| match k {
-            "itemSectionRenderer" if v["sectionIdentifier"] == "comment-item-section" => comments = cont(v),
-            "commentsEntryPointHeaderRenderer" => comment_count = text(&v["commentCount"]),
+            // The page's own; the phone layout's panel has another, without the sorting.
+            "itemSectionRenderer" if comments.is_none() && v["sectionIdentifier"] == "comment-item-section" => comments = cont(v),
             _ => {}
         });
+        let (liked, subscribed) = opinions(&r);
         Ok(Watch {
+            liked,
+            subscribed,
             title: text(&primary["title"]),
             channel: text(&owner["title"]),
             channel_id: str_at(&owner["navigationEndpoint"]["browseEndpoint"]["browseId"]),
@@ -222,63 +396,10 @@ impl Yt {
             subs: text(&owner["subscriberCountText"]),
             views: text(&primary["viewCount"]["videoViewCountRenderer"]["viewCount"]),
             date: text(&primary["relativeDateText"]),
-            description: text(&secondary["attributedDescription"]),
+            extra: crate::yt_watch::extra(&r, &secondary["attributedDescription"], id),
             related: videos(&r),
             comments,
-            comment_count,
         })
-    }
-
-    /// A page of top-level comments, and where the next one starts.
-    pub async fn comments(&self, token: &str) -> anyhow::Result<(Vec<Comment>, Option<String>)> {
-        let r = self.web("next", json!({"continuation": token})).await?;
-        let mut out = Vec::new();
-        walk(&r, &mut |k, v| {
-            if k == "commentEntityPayload" {
-                let (p, a, t) = (&v["properties"], &v["author"], &v["toolbar"]);
-                out.push(Comment {
-                    author: str_at(&a["displayName"]),
-                    avatar: str_at(&a["avatarThumbnailUrl"]),
-                    text: str_at(&p["content"]["content"]),
-                    time: str_at(&p["publishedTime"]),
-                    likes: str_at(&t["likeCountNotliked"]),
-                    replies: str_at(&t["replyCount"]),
-                });
-            }
-        });
-        Ok((out, cont(&r)))
-    }
-
-    /// A channel's header and its newest uploads.
-    pub async fn channel(&self, id: &str) -> anyhow::Result<Channel> {
-        let r = self.web("browse", json!({"browseId": id, "params": "EgZ2aWRlb3PyBgQKAjoA"})).await?;
-        let mut h = &Value::Null;
-        walk(&r, &mut |k, v| {
-            if k == "pageHeaderViewModel" {
-                h = v;
-            }
-        });
-        let meta = h["metadata"]["contentMetadataViewModel"]["metadataRows"]
-            .as_array()
-            .map(|rows| rows.iter().flat_map(|r| r["metadataParts"].as_array().into_iter().flatten()).map(|p| text(&p["text"])).collect())
-            .unwrap_or_default();
-        let mut videos = page(&r);
-        let title = text(&h["title"]["dynamicTextViewModel"]["text"]);
-        for v in videos.items.iter_mut().filter(|v| v.channel.is_empty()) {
-            (v.channel, v.channel_id) = (title.clone(), id.to_owned());
-        }
-        Ok(Channel {
-            avatar: str_at(&h["image"]["decoratedAvatarViewModel"]["avatar"]["avatarViewModel"]["image"]["sources"][0]["url"]),
-            banner: h["banner"]["imageBannerViewModel"]["image"]["sources"].as_array().and_then(|s| s.last()).map(|s| str_at(&s["url"])).unwrap_or_default(),
-            title,
-            meta,
-            videos,
-        })
-    }
-
-    /// The next page of a channel's videos.
-    pub async fn browse_more(&self, token: &str) -> anyhow::Result<Page> {
-        Ok(page(&self.web("browse", json!({"continuation": token})).await?))
     }
 
     pub async fn segments(&self, id: &str) -> anyhow::Result<Vec<Segment>> {
@@ -338,7 +459,12 @@ impl Yt {
             .await?;
         let status = &r["playabilityStatus"];
         anyhow::ensure!(status["status"] == "OK", "{}: {}", status["status"].as_str().unwrap_or("UNPLAYABLE"), status["reason"].as_str().unwrap_or("no reason given"));
-        streams(&r)
+        let s = streams(&r)?;
+        // A live video's direct links hold a few seconds each; its HLS goes on.
+        match &s.hls {
+            Some(url) if r["videoDetails"]["isLive"] == true => self.hls(url, s.captions).await,
+            _ => Ok(s),
+        }
     }
 
     /// The renditions of an HLS master playlist, as streams to play in place of the direct ones.
@@ -351,7 +477,7 @@ impl Yt {
 /// Each variant of YouTube's master playlist is the picture alone; the sound is an audio group
 /// (`#EXT-X-MEDIA`) of its own, so a variant and its group play as a pair, like DASH.
 fn hls_streams(master: &str) -> anyhow::Result<Streams> {
-    let mut audio = HashMap::new();
+    let mut audio: Vec<(String, AudioTrack)> = Vec::new();
     let mut videos = Vec::new();
     let mut lines = master.lines().map(str::trim);
     while let Some(line) = lines.next() {
@@ -359,11 +485,16 @@ fn hls_streams(master: &str) -> anyhow::Result<Streams> {
             if a.get("TYPE") == Some(&"AUDIO")
                 && let (Some(g), Some(u)) = (a.get("GROUP-ID"), a.get("URI"))
             {
-                audio.insert(g.to_string(), u.to_string());
+                let get = |k: &str| a.get(k).copied().unwrap_or_default().to_owned();
+                let id = get("YT-EXT-AUDIO-CONTENT-ID");
+                let name = if id.is_empty() { String::new() } else { get("NAME") };
+                let kind = name.rsplit_once(" - ").map_or("", |n| n.1).to_owned();
+                let loudness = a.get("YT-EXT-ABSOLUTE-LOUDNESS").and_then(|l| l.parse::<f64>().ok()).map_or(0.0, |l| l + 14.0);
+                audio.push((g.to_string(), AudioTrack { url: u.to_string(), small_url: u.to_string(), id, name, default: a.get("DEFAULT") == Some(&"YES") || kind == "original", kind, loudness }));
             }
         } else if let Some(a) = line.strip_prefix("#EXT-X-STREAM-INF:").map(attrs) {
             let url = lines.next().unwrap_or_default();
-            let height = a.get("RESOLUTION").and_then(|r| r.split_once('x')?.1.parse().ok());
+            let height = a.get("RESOLUTION").and_then(|r| r.split_once('x')).and_then(|(w, h)| Some(quality(w.parse().ok()?, h.parse().ok()?)));
             let codec = a.get("CODECS").and_then(|c| ["avc1", "vp09", "av01"].into_iter().find(|k| c.starts_with(k)));
             if let (Some(height), Some(codec), Some(group)) = (height, codec, a.get("AUDIO")) {
                 let fps = a.get("FRAME-RATE").and_then(|f| f.parse::<f32>().ok()).unwrap_or(30.0).round() as u32;
@@ -373,8 +504,12 @@ fn hls_streams(master: &str) -> anyhow::Result<Streams> {
     }
     videos.sort_by_key(|(v, _)| std::cmp::Reverse((v.height, v.fps)));
     // The tallest variants carry the better of the audio groups (AAC over HE-AAC).
-    let audio_url = videos.first().and_then(|(_, g)| audio.get(g)).cloned().ok_or_else(|| anyhow::anyhow!("no HLS streams"))?;
-    Ok(Streams { videos: videos.into_iter().map(|(v, _)| v).collect(), audio_url, captions: Vec::new(), hls: None })
+    let group = videos.first().map(|(_, g)| g.clone()).unwrap_or_default();
+    let small = |id: &str| audio.iter().find(|(g, a)| *g != group && a.id == id).map(|(_, a)| a.url.clone());
+    let mut audio: Vec<AudioTrack> = audio.iter().filter(|(g, _)| *g == group).map(|(_, a)| AudioTrack { small_url: small(&a.id).unwrap_or_else(|| a.url.clone()), ..a.clone() }).collect();
+    anyhow::ensure!(!audio.is_empty(), "no HLS streams");
+    audio.sort_by_key(|a| !a.default);
+    Ok(Streams { videos: videos.into_iter().map(|(v, _)| v).collect(), audio, captions: Vec::new(), hls: None })
 }
 
 /// An HLS tag's attributes: KEY=value or KEY="quoted, with commas".
@@ -396,6 +531,36 @@ fn web_context(visitor: &str) -> Value {
     json!({"client": {"clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US", "visitorData": visitor}})
 }
 
+/// Every language once, the original first. YouTube lists the dubs before it, and a copy of each
+/// format with the loud and quiet parts evened out (`isDrc`), which Stable volume does here.
+fn audio_tracks(formats: &[Value]) -> Vec<AudioTrack> {
+    let mut out: Vec<AudioTrack> = Vec::new();
+    let pick = |id: &Value, itags: &[u64]| itags.iter().find_map(|i| formats.iter().find(|f| f["itag"] == *i && f["audioTrack"]["id"] == *id && f["isDrc"] != true && f["url"].is_string()));
+    for f in formats.iter().filter(|f| f["itag"] == 251 || f["itag"] == 140) {
+        let track = &f["audioTrack"];
+        let id = str_at(&track["id"]);
+        if out.iter().any(|a| a.id == id) {
+            continue;
+        }
+        let Some(best) = pick(&track["id"], &[251, 140]) else { continue };
+        let url = str_at(&best["url"]);
+        let kind = url.split_once("acont%3D").map_or("", |(_, k)| k.split(['%', '&']).next().unwrap_or_default()).to_owned();
+        let small_url = pick(&track["id"], &[249, 250, 139]).map_or_else(|| url.clone(), |f| str_at(&f["url"]));
+        let mut name = str_at(&track["displayName"]);
+        if kind == "dubbed-auto" && !name.contains("auto") {
+            name += " (auto-dubbed)";
+        }
+        out.push(AudioTrack { url, small_url, id, name, kind, default: track["audioIsDefault"] != false, loudness: best["loudnessDb"].as_f64().unwrap_or(0.0) });
+    }
+    out.sort_by_key(|a| !a.default);
+    out
+}
+
+/// The "p" of a picture: a tall one's is its width, and a wide film's that of the 16:9 it fits in.
+fn quality(w: u32, h: u32) -> u32 {
+    w.min(h).max((w.max(h) * 9 + 8) / 16)
+}
+
 fn streams(r: &Value) -> anyhow::Result<Streams> {
     let formats = r["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut videos: Vec<VideoStream> = formats
@@ -403,11 +568,12 @@ fn streams(r: &Value) -> anyhow::Result<Streams> {
         .filter_map(|f| {
             let mime = f["mimeType"].as_str()?;
             let codec = ["avc1", "vp9", "av01"].into_iter().find(|c| mime.contains(c))?;
-            Some(VideoStream { url: f["url"].as_str()?.to_owned(), height: f["height"].as_u64()? as u32, fps: f["fps"].as_u64().unwrap_or(30) as u32, codec: codec.to_owned() })
+            Some(VideoStream { url: f["url"].as_str()?.to_owned(), height: quality(f["width"].as_u64().unwrap_or(0) as u32, f["height"].as_u64()? as u32), fps: f["fps"].as_u64().unwrap_or(30) as u32, codec: codec.to_owned() })
         })
         .collect();
     videos.sort_by_key(|v| std::cmp::Reverse((v.height, v.fps)));    anyhow::ensure!(!videos.is_empty(), "no video streams");
-    let audio = [251, 140].iter().find_map(|i| formats.iter().find(|f| f["itag"] == *i && f["url"].is_string())).ok_or_else(|| anyhow::anyhow!("no audio stream"))?;
+    let audio = audio_tracks(formats);
+    anyhow::ensure!(!audio.is_empty(), "no audio stream");
     let captions = r["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"]
         .as_array()
         .into_iter()
@@ -416,7 +582,7 @@ fn streams(r: &Value) -> anyhow::Result<Streams> {
         .collect();
     Ok(Streams {
         videos,
-        audio_url: str_at(&audio["url"]),
+        audio,
         captions,
         hls: r["streamingData"]["hlsManifestUrl"].as_str().map(str::to_owned),
     })
@@ -424,7 +590,7 @@ fn streams(r: &Value) -> anyhow::Result<Streams> {
 
 /// The last "load more" token in `v`: the one for the list itself (comment threads' reply
 /// tokens and tab tokens come before it).
-fn cont(v: &Value) -> Option<String> {
+pub(crate) fn cont(v: &Value) -> Option<String> {
     let mut token = None;
     walk(v, &mut |k, v| {
         if k == "continuationItemRenderer"
@@ -437,7 +603,7 @@ fn cont(v: &Value) -> Option<String> {
 }
 
 /// Every object in `v`, depth first, with the key it sits under.
-fn walk<'a>(v: &'a Value, f: &mut impl FnMut(&str, &'a Value)) {
+pub(crate) fn walk<'a>(v: &'a Value, f: &mut impl FnMut(&str, &'a Value)) {
     match v {
         Value::Object(m) => m.iter().for_each(|(k, x)| {
             f(k, x);
@@ -449,15 +615,49 @@ fn walk<'a>(v: &'a Value, f: &mut impl FnMut(&str, &'a Value)) {
 }
 
 /// Runs, simpleText or a view model's content, as one string.
-fn text(v: &Value) -> String {
+pub(crate) fn text(v: &Value) -> String {
     if let Some(s) = v["simpleText"].as_str().or(v["content"].as_str()).or(v.as_str()) {
         return s.to_owned();
     }
     v["runs"].as_array().map(|r| r.iter().filter_map(|r| r["text"].as_str()).collect()).unwrap_or_default()
 }
 
-fn str_at(v: &Value) -> String {
+pub(crate) fn str_at(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
+}
+
+fn logged_out(r: &Value) -> bool {
+    r["responseContext"]["mainAppWebResponseContext"]["loggedOut"] == true
+}
+
+fn account(r: &Value) -> Option<Account> {
+    let mut out = None;
+    walk(r, &mut |k, v| {
+        if k == "activeAccountHeaderRenderer" && out.is_none() {
+            let (name, handle) = (text(&v["accountName"]), text(&v["channelHandle"]));
+            out = Some(Account { name: if name.is_empty() { handle.clone() } else { name }, handle, avatar: v["accountPhoto"]["thumbnails"].as_array().and_then(|t| t.last()).map(|t| str_at(&t["url"])).unwrap_or_default() }).filter(|a| !a.name.is_empty());
+        }
+    });
+    out
+}
+
+/// Whether the account liked (or disliked) the video of a watch page, and follows its channel.
+fn opinions(r: &Value) -> (Option<bool>, bool) {
+    let (mut like, mut subscribed) = (None, None);
+    walk(r, &mut |k, v| match k {
+        "likeStatusEntity" if like.is_none() => like = v["likeStatus"].as_str(),
+        "subscribeButtonRenderer" | "subscriptionStateEntity" if subscribed.is_none() => subscribed = v["subscribed"].as_bool(),
+        _ => {}
+    });
+    (like.filter(|s| *s != "INDIFFERENT").map(|s| s == "LIKE"), subscribed == Some(true))
+}
+
+/// The id the web player makes up for each time a video is played.
+fn nonce() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let n = [(); 2].map(|_| std::collections::hash_map::RandomState::new().build_hasher().finish());
+    (0..16).map(|i| ABC[(n[i / 8] >> (i % 8 * 8)) as usize & 63] as char).collect()
 }
 
 fn page(r: &Value) -> Page {
@@ -481,7 +681,7 @@ fn videos(r: &Value) -> Vec<Video> {
     out
 }
 
-fn from_renderer(r: &Value) -> Option<Video> {
+pub(crate) fn from_renderer(r: &Value) -> Option<Video> {
     let owner = &r["ownerText"]["runs"][0];
     let meta = [text(&r["shortViewCountText"]), text(&r["publishedTimeText"])];
     Some(Video {
@@ -490,15 +690,18 @@ fn from_renderer(r: &Value) -> Option<Video> {
         channel: str_at(&owner["text"]),
         channel_id: str_at(&owner["navigationEndpoint"]["browseEndpoint"]["browseId"]),
         avatar: str_at(&r["channelThumbnailSupportedRenderers"]["channelThumbnailWithLinkRenderer"]["thumbnail"]["thumbnails"][0]["url"]),
-        length: text(&r["lengthText"]),
+        length: if r["badges"].to_string().contains("LIVE_NOW") { "LIVE".into() } else { text(&r["lengthText"]) },
         meta: meta.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · "),
+        ..Default::default()
     })
 }
 
-fn from_lockup(l: &Value) -> Option<Video> {
+pub(crate) fn from_lockup(l: &Value) -> Option<Video> {
     let md = &l["metadata"]["lockupMetadataViewModel"];
     let rows = md["metadata"]["contentMetadataViewModel"]["metadataRows"].as_array()?;
     let parts = |i: usize| -> Vec<String> { rows.get(i).and_then(|r| r["metadataParts"].as_array()).map(|p| p.iter().map(|p| text(&p["text"])).collect()).unwrap_or_default() };
+    // On a channel's own page the row with its name is left out.
+    let named = rows.len() > 1;
     let avatar = &md["image"]["decoratedAvatarViewModel"];
     let mut length = String::new();
     walk(&l["contentImage"], &mut |k, v| {
@@ -509,17 +712,33 @@ fn from_lockup(l: &Value) -> Option<Video> {
     Some(Video {
         id: l["contentId"].as_str()?.to_owned(),
         title: text(&md["title"]),
-        channel: parts(0).join(" · "),
+        channel: if named { parts(0).join(" · ") } else { String::new() },
         channel_id: str_at(&avatar["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]["browseEndpoint"]["browseId"]),
         avatar: str_at(&avatar["avatar"]["avatarViewModel"]["image"]["sources"][0]["url"]),
         length,
-        meta: parts(1).join(" · "),
+        meta: parts(usize::from(named)).join(" · "),
+        ..Default::default()
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_request_turned_away_is_sent_once_more() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for status in ["403 Forbidden", "200 OK"] {
+                let (mut s, _) = server.accept().unwrap();
+                let _ = s.read(&mut [0; 4096]);
+                write!(s, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        assert_eq!(send(reqwest::Client::new().post(url).body("a")).await.unwrap().status(), 200);
+    }
 
     #[test]
     fn both_list_shapes_parse_and_repeat_once() {
@@ -531,21 +750,54 @@ mod tests {
                 "contentImage": {"thumbnailViewModel": {"overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": "11:46"}}]}}]}},
                 "metadata": {"lockupMetadataViewModel": {"title": {"content": "Two"}, "metadata": {"contentMetadataViewModel": {"metadataRows": [
                     {"metadataParts": [{"text": {"content": "Other"}}]}, {"metadataParts": [{"text": {"content": "10M"}}, {"text": {"content": "11mo ago"}}]}]}}}}}},
+            {"lockupViewModel": {"contentId": "ccccccccccc", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": {"lockupMetadataViewModel": {"metadata": {"contentMetadataViewModel": {"metadataRows": [
+                {"metadataParts": [{"text": {"content": "7K views"}}]}]}}}}}},
             {"lockupViewModel": {"contentId": "PLx", "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST"}},
             {"videoRenderer": {"videoId": "aaaaaaaaaaa"}},
             {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "next"}}}}
         ]});
         let p = page(&r);
         assert_eq!(p.cont.as_deref(), Some("next"));
-        assert_eq!(p.items.len(), 2);
+        assert_eq!(p.items.len(), 3);
+        assert_eq!((p.items[2].channel.as_str(), p.items[2].meta.as_str()), ("", "7K views"));
         let (a, b) = (&p.items[0], &p.items[1]);
         assert_eq!((a.title.as_str(), a.channel.as_str(), a.channel_id.as_str(), a.length.as_str(), a.meta.as_str()), ("One", "Chan", "UC1", "1:02", "5 views · 1 day ago"));
         assert_eq!((b.title.as_str(), b.channel.as_str(), b.length.as_str(), b.meta.as_str()), ("Two", "Other", "11:46", "10M · 11mo ago"));
     }
 
     #[test]
+    fn reads_the_account_and_its_opinions() {
+        let r = json!({"actions": [{"openPopupAction": {"popup": {"multiPageMenuRenderer": {"header": {"activeAccountHeaderRenderer": {
+            "accountName": {"simpleText": "Someone"}, "channelHandle": {"simpleText": "@someone"}, "accountPhoto": {"thumbnails": [{"url": "s"}, {"url": "l"}]}}}}}}}]});
+        let a = account(&r).unwrap();
+        assert_eq!((a.name.as_str(), a.handle.as_str(), a.avatar.as_str()), ("Someone", "@someone", "l"));
+        assert!(account(&json!({"actions": []})).is_none());
+
+        let says = |s: &str, on: bool| opinions(&json!([{"likeButtonViewModel": {"likeStatusEntity": {"likeStatus": s}}}, {"subscribeButtonRenderer": {"subscribed": on}}]));
+        assert_eq!([says("LIKE", true), says("DISLIKE", false), says("INDIFFERENT", false)], [(Some(true), true), (Some(false), false), (None, false)]);
+        assert_eq!(opinions(&json!({})), (None, false));
+
+        assert!(nonce().len() == 16 && nonce() != nonce());
+    }
+
+    /// Asks YouTube: `MEETUBE_DATA=<some folder>/app.ron cargo test -- --ignored`, as it writes the session.
+    #[ignore]
+    #[tokio::test]
+    async fn a_session_youtube_refuses_is_signed_out_and_the_answer_still_comes() {
+        assert!(std::env::var_os("MEETUBE_DATA").is_some());
+        let yt = Yt::new();
+        assert!(yt.session.sign_in("SID=no; SAPISID=no/no; __Secure-3PAPISID=no/no") && Yt::new().session.signed_in());
+        assert!(!yt.search("lofi", None, None).await.unwrap().items.is_empty());
+        assert!(yt.rate("aqz-KE-bpKQ", Some(true)).await.is_err());
+        // Not on the first word against it.
+        assert!(yt.session.signed_in());
+        assert!(yt.account().await.is_err());
+        assert!(!yt.session.signed_in() && !Yt::new().session.signed_in());
+    }
+
+    #[test]
     fn picks_h264_to_1080_vp9_above_and_opus() {
-        let f = |itag: u64, codec: &str, h: u64, fps: u64| json!({"itag": itag, "mimeType": format!("video/x; codecs=\"{codec}\""), "height": h, "fps": fps, "url": format!("u{itag}")});
+        let f = |itag: u64, codec: &str, h: u64, fps: u64| json!({"itag": itag, "mimeType": format!("video/x; codecs=\"{codec}\""), "width": h * 16 / 9, "height": h, "fps": fps, "url": format!("u{itag}")});
         let r = json!({"streamingData": {"adaptiveFormats": [f(315, "vp9", 2160, 60), f(401, "av01.0.12M.08", 2160, 60), f(299, "avc1.64002A", 1080, 60), f(303, "vp9", 1080, 60),
             f(137, "avc1.640028", 1080, 30), f(136, "avc1.4D401F", 720, 30), {"itag": 140, "url": "aac"}, {"itag": 251, "url": "opus", "approxDurationMs": "2500"}]},
             "captions": {"playerCaptionsTracklistRenderer": {"captionTracks": [{"baseUrl": "c?v=1", "name": {"simpleText": "English"}, "languageCode": "en"}]}}});
@@ -555,8 +807,27 @@ mod tests {
         assert_eq!(s.pick(720).unwrap().url, "u136");
         assert_eq!(s.pick(144).unwrap().url, "u136"); // nothing that small: the smallest there is
         assert_eq!(s.heights(), [2160, 1080, 720]);
-        assert_eq!(s.audio_url, "opus");
+        assert_eq!(s.audio(None, "", false).url, "opus");
         assert_eq!(s.captions[0].url, "c?v=1&fmt=vtt");
+    }
+
+    #[test]
+    fn quality_is_named_as_youtube_does() {
+        let sizes = [(1920, 1080), (3840, 2160), (854, 480), (426, 240), (256, 144), (1440, 1080), (2560, 1066), (1920, 800), (1080, 1920), (720, 1280)];
+        assert_eq!(sizes.map(|(w, h)| quality(w, h)), [1080, 2160, 480, 240, 144, 1080, 1440, 1080, 1080, 720]);
+    }
+
+    #[test]
+    fn a_dubbed_video_starts_in_its_own_language() {
+        // As YouTube answers for a dubbed video: the dubs first, the original last.
+        let f = |itag: u64, id: &str, kind: &str, drc: bool| json!({"itag": itag, "url": format!("{itag}{}?xtags=acont%3D{kind}%3Alang%3Dx&a=1", if drc { "drc" } else { "" }), "isDrc": drc, "loudnessDb": 1.5, "audioTrack": {"id": id, "displayName": id, "audioIsDefault": kind == "original"}});
+        let r = json!({"streamingData": {"adaptiveFormats": [{"itag": 136, "mimeType": "video/mp4; codecs=\"avc1\"", "height": 720, "url": "v"},
+            f(249, "ar.3", "dubbed", false), f(251, "ar.3", "dubbed", false), f(251, "fr.10", "dubbed-auto", false), f(251, "en-US.4", "original", true), f(251, "en-US.4", "original", false)]}});
+        let s = streams(&r).unwrap();
+        assert_eq!(s.audio.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["en-US.4", "ar.3", "fr.10"]);
+        let id = |picked, lang, auto| s.audio(picked, lang, auto).id.as_str();
+        assert_eq!([id(None, "", true), id(None, "ar", false), id(None, "fr", false), id(None, "fr", true), id(None, "de", true), id(Some("fr.10"), "ar", false)], ["en-US.4", "ar.3", "en-US.4", "fr.10", "en-US.4", "fr.10"]);
+        assert!(s.audio[0].url.starts_with("251?") && s.audio[1].small_url.starts_with("249?") && s.audio[0].loudness == 1.5);
     }
 
     #[test]
@@ -571,7 +842,13 @@ mod tests {
             #EXT-X-STREAM-INF:BANDWIDTH=27993679,CODECS=\"vp09.00.51.08,mp4a.40.2\",RESOLUTION=3840x2160,FRAME-RATE=60,AUDIO=\"234\"\r\nv2160\r\n";
         let s = hls_streams(m).unwrap();
         assert_eq!(s.heights(), [2160, 1080, 240]);
-        assert_eq!(s.audio_url, "a234");
+        assert_eq!(s.audio(None, "", false).url, "a234");
+        // A dubbed one: no track is the default, and the original comes last.
+        let dubbed = m.replace("#EXTM3U\r\n", "#EXTM3U\r\n#EXT-X-MEDIA:URI=\"ar234\",TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Arabic - dubbed\",YT-EXT-AUDIO-CONTENT-ID=\"ar.3\",DEFAULT=NO\r\n").replace("NAME=\"Default\",DEFAULT=YES", "NAME=\"American English - original\",YT-EXT-AUDIO-CONTENT-ID=\"en-US.4\",YT-EXT-ABSOLUTE-LOUDNESS=-12.340,DEFAULT=NO");
+        let d = hls_streams(&dubbed).unwrap();
+        let own = d.audio(None, "", false);
+        assert_eq!((own.url.as_str(), own.small_url.as_str(), d.audio(None, "ar", false).url.as_str()), ("a234", "a233", "ar234"));
+        assert!((own.loudness - 1.66).abs() < 1e-9);
         assert_eq!(s.pick(4320).unwrap().url, "v2160");
         assert_eq!(s.pick(1080).unwrap().url, "v1080h");
         assert_eq!(s.pick(720).unwrap().url, "v240");
