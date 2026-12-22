@@ -334,6 +334,10 @@ impl Yt {
         }
         for wait in [0, 2000, 5000] {
             tokio::time::sleep(Duration::from_millis(wait)).await;
+            // Most likely it only ran out, while the computer slept.
+            if let Err(e) = self.renew().await {
+                log::warn!("the session couldn't be renewed: {e:#}");
+            }
             match self.ask("account/account_menu", json!({})).await {
                 Ok(Some(r)) if !logged_out(&r) => {
                     log::warn!("{endpoint}: answered as if signed out, but the session is good");
@@ -349,6 +353,32 @@ impl Yt {
         }
         log::warn!("{endpoint}: YouTube ended the session");
         self.session.sign_out();
+    }
+
+    /// Keeps the session from running out, as an open tab of youtube.com does: Google takes its
+    /// cookies for a while only, unless they are changed for new ones every ten minutes.
+    pub async fn keep_session(&self) {
+        loop {
+            if self.session.signed_in() {
+                match self.renew().await {
+                    Ok(new) => log::info!("the session is {}", if new { "renewed" } else { "as it was" }),
+                    Err(e) => log::warn!("the session couldn't be renewed: {e:#}"),
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    }
+
+    /// Whether there were new cookies.
+    async fn renew(&self) -> anyhow::Result<bool> {
+        const ROTATE: &str = "https://accounts.youtube.com/RotateCookies";
+        let (cookies, _) = self.session.headers().ok_or_else(|| anyhow::anyhow!("signed out"))?;
+        // What youtube.com's own page sends the first time.
+        let req = self.http.post(ROTATE).header("User-Agent", WEB_UA).header("Origin", "https://accounts.youtube.com").header("Cookie", &cookies).timeout(Duration::from_secs(10)).json(&json!([null, "-0000000000000000000", 1]));
+        let r = send(req).await?.error_for_status()?;
+        let new: Vec<&str> = r.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).collect();
+        self.session.renew(&cookies, new.iter().copied());
+        Ok(new.iter().any(|c| c.contains("PSIDTS=")))
     }
 
     /// Sends `req`, which must be to youtube.com, as the account.
@@ -371,6 +401,9 @@ impl Yt {
         let mut last = Err(anyhow::anyhow!("YouTube didn't say whose account this is"));
         for wait in [0, 1500, 1500] {
             tokio::time::sleep(Duration::from_millis(wait)).await;
+            if wait > 0 {
+                _ = self.renew().await;
+            }
             last = self.ask("account/account_menu", json!({})).await;
             if let Some(a) = last.as_ref().ok().and_then(Option::as_ref).and_then(account) {
                 self.proven.store(true, Ordering::Relaxed);

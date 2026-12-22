@@ -11,6 +11,7 @@ mod session;
 #[cfg(windows)]
 mod signin;
 mod sound;
+mod update;
 #[cfg(windows)]
 mod voice;
 mod yt;

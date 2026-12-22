@@ -202,6 +202,59 @@ impl App {
         self.notice = Some((text.into(), self.ctx.input(|i| i.time)));
     }
 
+    pub(super) fn check_update(&mut self, asked: bool) {
+        self.updating = asked;
+        let http = self.yt.http.clone();
+        self.spawn(async move { Msg::Update(crate::update::check(&http).await, asked) });
+    }
+
+    pub(super) fn found_update(&mut self, found: anyhow::Result<Option<Update>>, asked: bool) {
+        self.updating = false;
+        match found {
+            Ok(Some(u)) => {
+                self.say(format!("MeeTube {} is out. Update in Settings.", u.version));
+                self.update = Some(u);
+            }
+            Ok(None) if asked => self.say("This is the newest version."),
+            Ok(None) => {}
+            Err(e) if asked => self.say(format!("Couldn't look for updates: {e:#}")),
+            Err(e) => log::warn!("updates: {e:#}"),
+        }
+    }
+
+    pub(super) fn install_update(&mut self, setup: anyhow::Result<std::path::PathBuf>) {
+        match setup.and_then(|f| Ok(crate::update::install(&f)?)) {
+            // Its installer opens the new one.
+            Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => {
+                self.updating = false;
+                self.say(format!("The update didn't work: {e:#}"));
+            }
+        }
+    }
+
+    /// The version in Settings: looks for a newer one, or gets it.
+    pub(super) fn update_button(&mut self, ui: &mut Ui, g: &Glass) {
+        ui.add_enabled_ui(!self.updating, |ui| match &self.update {
+            Some(u) if self.updating => drop(g.tonal(ui, None, &format!("Downloading {}…", u.version))),
+            Some(u) => {
+                if g.main(ui, &format!("Update to {}", u.version)).clicked() {
+                    if !u.installs() {
+                        return ui.ctx().open_url(egui::OpenUrl::new_tab(crate::update::PAGE));
+                    }
+                    let (u, http) = (u.clone(), self.yt.http.clone());
+                    self.updating = true;
+                    self.spawn(async move { Msg::Installer(u.download(&http).await) });
+                }
+            }
+            None => {
+                if g.tonal(ui, None, if self.updating { "Looking…" } else { "Check for updates" }).clicked() {
+                    self.check_update(true);
+                }
+            }
+        });
+    }
+
     pub(super) fn show_notice(&mut self, ctx: &egui::Context) {
         const SHOWN: f64 = 5.0;
         let Some((text, at)) = &self.notice else { return };

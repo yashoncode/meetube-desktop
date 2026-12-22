@@ -322,7 +322,7 @@ impl App {
             }
         } else if t.loading || more && (pages > 0 || endless && !filtering) {
             let r = ui.vertical(|ui| (0..if t.items.is_empty() { 6 } else { 2 }).for_each(|_| comment_bones(ui, PICTURE))).response;
-            if more && ui.is_rect_visible(r.rect) {
+            if more && nearly(ui, r.rect, if filtering { 0.0 } else { AHEAD }) {
                 pages = pages.saturating_sub(1);
                 acts.push(Act::Load(None));
             }
@@ -619,5 +619,75 @@ mod tests {
         assert_eq!(p.replies["a"].items.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["real"]);
         assert_eq!((p.comments.items[0].reply_count.as_str(), p.wide.drafts["a"].as_str()), ("2", "Hi"));
         assert_eq!(add("1.2K", 1), "1.2K");
+    }
+
+    /// Scrolled down and up again, everything stays where it was: nothing in sight jumps.
+    #[test]
+    fn nothing_moves_by_itself_while_scrolling() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+        let video = Video { id: "v".into(), ..Default::default() };
+        app.watches.insert("v".into(), Ok(Watch { comments: Some("first".into()), ..Default::default() }));
+        app.panel_for("v");
+        let words = |n: usize| "Some words \u{1F600} of a comment, again and again. ".repeat(n);
+        let c = |id: String, n: usize| Comment { text: Rich { text: words(n), links: Vec::new() }, avatar: String::new(), likes: "3".into(), author: format!("@Ann{id}"), ..comment(&id) };
+        app.panel.sorts = [Some("top".into()), Some("new".into())];
+        app.panel.comments.items = (0..60).map(|i| Comment { replies: (i % 3 == 0).then(|| "r".into()), reply_count: "4".into(), pinned: if i == 0 { "Pinned".into() } else { String::new() }, ..c(format!("c{i}"), 1 + i % 17) }).collect();
+        app.panel.replies.insert("c6".into(), Thread { items: (0..12).map(|i| c(format!("r{i}"), 1 + i % 9)).collect(), ..Default::default() });
+        app.panel.replies_open.insert("c6".into());
+        let ctx = app.ctx.clone();
+        let mut now = 0.0;
+        for wide in [true, false] {
+            app.panel.to_top = true;
+            app.panel.comments.items.truncate(60);
+            let mut before: HashMap<String, f32> = HashMap::new();
+            let mut followed = 0;
+            app.panel.comments.loading = true;
+            for frame in 0..400 {
+                now += 1.0 / 60.0;
+                let down = frame < 200;
+                if frame == 100 {
+                    // The next page comes.
+                    app.panel.comments.loading = false;
+                    app.panel.comments.items.extend((60..80).map(|i| c(format!("c{i}"), 1 + i % 17)));
+                }
+                let turn = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, if down { -1.0 } else { 1.0 }), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() };
+                let mut input = egui::RawInput {
+                    time: Some(now),
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1500.0, 800.0))),
+                    events: vec![egui::Event::PointerMoved(pos2(300.0, 350.0))],
+                    ..Default::default()
+                };
+                if frame % 6 == 0 {
+                    input.events.push(turn);
+                }
+                app.glide.step(&mut input);
+                let mut out = ctx.run_ui(input, |ui| {
+                    if wide {
+                        return app.cinema_page(ui, &video);
+                    }
+                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| app.comments_view(ui, &video));
+                });
+                out.textures_delta.clear();
+                let mut at = HashMap::new();
+                for s in &out.shapes {
+                    if let egui::Shape::Text(t) = &s.shape
+                        && t.galley.text().starts_with("@Ann")
+                    {
+                        at.insert(t.galley.text().to_owned(), t.pos.y);
+                    }
+                }
+                let by: Vec<f32> = at.iter().filter_map(|(k, y)| before.get(k).map(|b| y - b)).collect();
+                followed += by.len();
+                if frame > 5 && let Some(first) = by.first() {
+                    assert!(by.iter().all(|d| (d - first).abs() < 1.1), "wide {wide}, frame {frame}: rows part: {by:?}");
+                    assert!(if (200..212).contains(&frame) { true } else if down { *first <= 0.5 } else { *first >= -0.5 }, "wide {wide}, frame {frame}: jumps by {first}");
+                    assert!(first.abs() < 60.0, "wide {wide}, frame {frame}: leaps by {first}");
+                }
+                before = at;
+            }
+            assert!(followed > 1000, "only {followed} seen");
+        }
     }
 }

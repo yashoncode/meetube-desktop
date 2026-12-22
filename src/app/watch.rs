@@ -606,9 +606,9 @@ impl App {
                 acts.push(Act::Load(None));
             }
         } else if t.loading || t.cont.is_some() {
-            // They page on when the end of them is seen.
+            // They page on before the end of them is seen.
             let r = ui.vertical(|ui| (0..if t.items.is_empty() { 6 } else { 2 }).for_each(|_| comment_bones(ui, 32.0))).response;
-            if !t.loading && ui.is_rect_visible(r.rect) {
+            if !t.loading && nearly(ui, r.rect, AHEAD) {
                 acts.push(Act::Load(None));
             }
         } else if t.items.is_empty() {
@@ -882,13 +882,22 @@ fn flip(set: &mut HashSet<String>, k: &str) {
     }
 }
 
-/// Draws `add` only when it is in sight, once its height is known.
+/// How far below what is in sight the next comments are asked for: a page of them takes about a second.
+const AHEAD: f32 = 2000.0;
+
+/// Whether `rect` is in sight, or will be `by` further.
+fn nearly(ui: &Ui, rect: Rect, by: f32) -> bool {
+    ui.clip_rect().expand2(vec2(0.0, by)).intersects(rect)
+}
+
+/// Draws `add` only when it is in sight, or soon will be (its pictures are there by then), once its
+/// height is known.
 fn lazily(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui)) {
     let key = ui.scope_id().with(("height", &id));
     let w = ui.available_width();
     if let Some((for_w, h)) = ui.data(|d| d.get_temp::<(f32, f32)>(key))
         && for_w == w
-        && !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, vec2(w, h)))
+        && !nearly(ui, Rect::from_min_size(ui.cursor().min, vec2(w, h)), 500.0)
     {
         ui.allocate_exact_size(vec2(w, h), Sense::hover());
         return;

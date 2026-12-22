@@ -35,6 +35,8 @@ Name: "{autodesktop}\MeeTube"; Filename: "{app}\meetube.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\meetube.exe"; Description: "{cm:LaunchProgram,MeeTube}"; Flags: nowait postinstall skipifsilent
+; The app updating itself: it is opened again.
+Filename: "{app}\meetube.exe"; Flags: nowait skipifnotsilent
 
 [Code]
 const WebView2 = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';

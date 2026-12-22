@@ -47,7 +47,8 @@ impl Session {
     }
 
     /// Google renews its cookies in its answers. `sent` is the `Cookie` header the answer is to: one
-    /// that comes after signing out, or in to another account, is not taken.
+    /// that comes after signing out, or in to another account, is not taken. Nor is one that takes
+    /// cookies away: YouTube does that when it slips, and only signing out ends a session here.
     pub fn renew<'a>(&self, sent: &str, set: impl Iterator<Item = &'a str>) {
         let mut cookies = self.0.lock().unwrap();
         if secret(&cookies).is_none() || secret(&cookies) != secret(&parse(sent)) {
@@ -60,10 +61,9 @@ impl Session {
             let (name, value) = (name.trim(), value.trim());
             let gone = value.is_empty() || value == "EXPIRED" || parts.any(|p| p.trim().eq_ignore_ascii_case("max-age=0"));
             match cookies.iter().position(|(n, _)| n == name) {
-                Some(i) if gone => drop(cookies.remove(i)),
+                _ if gone => {}
                 Some(i) => cookies[i].1 = value.to_owned(),
-                None if !gone => cookies.push((name.to_owned(), value.to_owned())),
-                None => {}
+                None => cookies.push((name.to_owned(), value.to_owned())),
             }
         }
         if *cookies != before {
@@ -185,6 +185,7 @@ mod tests {
         // Not through `sign_in`, which writes the file.
         *s.0.lock().unwrap() = parse("SAPISID=a; SIDCC=1; OLD=2; T=a=b");
         s.renew("SAPISID=other", ["SIDCC=9"].into_iter());
+        s.renew("SAPISID=a", ["SAPISID=EXPIRED; Max-Age=0", "SIDCC=; Path=/", "OLD=x; max-age=0"].into_iter());
         assert_eq!(header(&s.0.lock().unwrap()), "SAPISID=a; SIDCC=1; OLD=2; T=a=b");
     }
 

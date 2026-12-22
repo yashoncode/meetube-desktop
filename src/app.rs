@@ -16,6 +16,7 @@ use crate::glass::{self, GAP, Glass, INK, Icon, icon, named, paint_icon};
 use crate::loader;
 use crate::mpv;
 use crate::yt::{self, Kind, Segment, Streams, THUMB_UV, Video, Watch, Yt};
+use crate::update::Update;
 use crate::yt_browse;
 use crate::yt_player::{Board, Chapter};
 
@@ -97,6 +98,10 @@ enum Msg {
     SignedIn(anyhow::Result<Option<String>>),
     Account(anyhow::Result<yt::Account>),
     Later(Vec<Video>),
+    /// Whether there is a newer version, and whether that was asked for in Settings.
+    Update(anyhow::Result<Option<Update>>, bool),
+    /// Its installer, downloaded.
+    Installer(anyhow::Result<std::path::PathBuf>),
     /// A like, a subscription or a save about this video got to YouTube, or didn't.
     Changed(String, anyhow::Result<()>),
 }
@@ -267,6 +272,9 @@ pub struct App {
     later: Vec<Video>,
     /// Something to tell, and since when.
     notice: Option<(String, f64)>,
+    /// A newer version, and whether it is on its way (or being asked about).
+    update: Option<Update>,
+    updating: bool,
     /// Played before the related video.
     queue: VecDeque<Video>,
     /// What played before this video, the last one last.
@@ -299,6 +307,10 @@ impl App {
         tokio::spawn({
             let yt = yt.clone();
             async move { yt.warm().await }
+        });
+        tokio::spawn({
+            let yt = yt.clone();
+            async move { yt.keep_session().await }
         });
         let chip = if history.is_empty() && !yt.session.signed_in() { TOPICS[0] } else { FOR_YOU }.to_owned();
         let mut app = Self {
@@ -357,6 +369,8 @@ impl App {
             signing_in: false,
             later: Vec::new(),
             notice: None,
+            update: None,
+            updating: false,
             queue: VecDeque::new(),
             before: Vec::new(),
             left: get("left").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
@@ -368,6 +382,9 @@ impl App {
             normal: None,
             sound: Default::default(),
         };
+        if !cfg!(test) {
+            app.check_update(false);
+        }
         app.apply_look();
         app.apply_fonts();
         app.apply_thumb();
@@ -712,6 +729,8 @@ impl App {
                 Msg::Account(Err(e)) if self.signed_in() => log::warn!("account: {e:#}"),
                 Msg::Account(Err(_)) => self.session_over(),
                 Msg::Later(v) => self.later = v,
+                Msg::Update(u, asked) => self.found_update(u, asked),
+                Msg::Installer(f) => self.install_update(f),
                 Msg::Changed(id, done) => self.changed(&id, done),
                 _ => {}
             }
@@ -1033,7 +1052,12 @@ impl App {
             y += 48.0;
         }
         let settings = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 44.0), rect.max);
-        if rail_item(ui, &g, settings, "Settings", page == Page::Settings, open, |ui, c, ink| paint_icon(ui, icon::SETTINGS, c, 22.0, ink)).clicked() {
+        if rail_item(ui, &g, settings, "Settings", page == Page::Settings, open, |ui, c, ink| {
+            paint_icon(ui, icon::SETTINGS, c, 22.0, ink);
+            if self.update.is_some() {
+                ui.painter().circle_filled(c + vec2(9.0, -9.0), 4.0, g.accent);
+            }
+        }).clicked() {
             self.go(Page::Settings);
         }
         let channels = self.pinned.clone();

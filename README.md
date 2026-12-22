@@ -94,7 +94,8 @@ Windows, `packaging/windows.ps1` gets a pinned one, builds everything and puts t
 `MEETUBE_DATA=<file>` keeps the settings and history in another file, to try things out.
 
 To release, set the version in `Cargo.toml` and push the tag `v<version>`: GitHub then tests,
-builds the downloads and attaches them to a draft release. Nothing runs there on other pushes.
+builds the downloads and attaches them to a draft release. Nothing runs there on other pushes. Once the draft is published,
+the app offers the new version to everyone who has an older one.
 
 What comes next is in [PLAN.md](PLAN.md).
 

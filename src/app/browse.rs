@@ -697,6 +697,7 @@ impl App {
                 let hw = self.player.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.get_string("hwdec-current")).filter(|s| !s.is_empty() && s != "no");
                 section(ui, &g, "About", |ui| {
                     ui.label(RichText::new(format!("MeeTube Desktop {}", env!("CARGO_PKG_VERSION"))).font(glass::semibold(15.0)).color(g.text));
+                    self.update_button(ui, &g);
                     let player = match (&self.player, hw) {
                         (Some(Ok(_)), Some(hw)) => format!("Player: libmpv, decoding on the GPU ({hw})"),
                         (Some(Ok(_)), None) => "Player: libmpv".to_owned(),
