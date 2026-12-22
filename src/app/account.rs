@@ -167,6 +167,16 @@ impl App {
             Some(a) => avatar(ui, &a.avatar, &a.name, dot.center(), 32.0),
             None => drop(ui.painter().circle_filled(dot.center(), 16.0, g.surf)),
         }
+        // It turns only under the pointer: turning always would draw the whole window all the time.
+        let id = resp.id.with("ring");
+        let mut turn = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+        if resp.hovered() && !glass::tune().still {
+            turn = (turn + ui.input(|i| i.stable_dt.min(0.05)) / 2.5).fract();
+            ui.data_mut(|d| d.insert_temp(id, turn));
+            ui.ctx().request_repaint();
+        }
+        let lit = ui.ctx().animate_bool(id, resp.hovered());
+        ui.painter().add(typing::ring(dot.center(), turn, lit));
         let mut out = false;
         egui::Popup::menu(&resp).show(|ui| {
             if let Some(a) = &self.account {

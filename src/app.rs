@@ -236,6 +236,8 @@ pub struct App {
     hover: Option<(String, f64)>,
     /// When "Clear all" was first clicked: it asks for a second click.
     clearing: Option<f64>,
+    /// Which of [`browse::ONLY`] History and a channel's search show.
+    only: usize,
     /// The page drawn last frame.
     shown: Option<Page>,
     player: Option<Result<mpv::Player, String>>,
@@ -304,7 +306,7 @@ impl App {
             tx,
             rx,
             // `meetube <link or id>` opens that video, channel or playlist; other words are searched for.
-            pages: std::iter::once(Page::Home).chain(std::env::args().nth(1).map(|a| video_id(&a).map_or_else(|| browse::target(&a), |id| Page::Watch(Video { id, ..Default::default() })))).collect(),
+            pages: std::iter::once(Page::Home).chain(std::env::args().nth(1).map(|a| linked(&a).unwrap_or_else(|| browse::target(&a)))).collect(),
             query: String::new(),
             chip,
             list: List::default(),
@@ -331,6 +333,7 @@ impl App {
             backdrop: Default::default(),
             hover: None,
             clearing: None,
+            only: 0,
             shown: None,
             player: None,
             now: None,
@@ -400,6 +403,11 @@ impl App {
         if self.fullscreen {
             self.set_fullscreen(false);
         }
+        // Wherever it was found, a Short opens as one; but a queue plays on in one place.
+        let page = match page {
+            Page::Watch(v) if v.is_short() && self.queue.is_empty() => Page::Short(browse::plain(&v)),
+            page => page,
+        };
         if self.page() != page {
             self.pages.push(page);
         }
@@ -408,6 +416,7 @@ impl App {
     /// A top-level page from the rail: the stack starts again from Home.
     fn go(&mut self, page: Page) {
         self.pages.truncate(1);
+        self.only = 0;
         if page != Page::Home {
             self.pages.push(page);
         }
@@ -644,6 +653,9 @@ impl App {
                 }
                 Msg::Streams(id, s) => {
                     self.fetching.remove(&format!("s{id}"));
+                    if matches!(&s, Ok(s) if s.short) {
+                        self.history.iter_mut().filter(|h| h.id == id).for_each(|h| h.short = true);
+                    }
                     self.streams.insert(id, (Instant::now(), s.map_err(|e| format!("{e:#}"))));
                 }
                 Msg::Hls(id, at, s) => {
@@ -715,8 +727,16 @@ impl App {
             self.streams.clear();
         }
         // `meetube <link>`, started while this window was open.
-        if let Some(id) = crate::instance::link().and_then(|l| video_id(&l)) {
-            self.open(Page::Watch(Video { id, ..Default::default() }));
+        if let Some(page) = crate::instance::link().and_then(|l| linked(&l)) {
+            self.open(page);
+        }
+        // Its streams tell what a bare link or an old History entry doesn't.
+        if self.queue.is_empty()
+            && let Some(p @ Page::Watch(_)) = self.pages.last_mut()
+            && let Page::Watch(v) = &*p
+            && matches!(self.streams.get(&v.id), Some((_, Ok(s))) if s.short)
+        {
+            *p = Page::Short(browse::plain(v));
         }
         self.follow_shorts();
         let page = self.page();
@@ -1140,10 +1160,13 @@ impl App {
                     }
                 });
                 ui.add_space(14.0);
-                let items = if saved { &self.saved } else { &self.history };
-                grid(ui, items, self.saved(), &mut hits);
+                if !saved && !self.history.is_empty() {
+                    browse::only_track(ui, &mut self.only);
+                }
+                let items = if saved { self.saved.as_slice().into() } else { browse::only(&self.history, self.only) };
+                grid(ui, &items, self.saved(), &mut hits);
                 if items.is_empty() {
-                    ui.weak(if saved { "Videos you save show up here from a card's menu or the watch page." } else { "Videos you watch show up here." });
+                    ui.weak(if saved { "Videos you save show up here from a card's menu or the watch page." } else { ["Videos you watch show up here.", "No videos here yet.", "No Shorts here yet."][self.only] });
                 }
                 self.end_space(ui);
             });
@@ -1310,11 +1333,14 @@ impl eframe::App for App {
             Page::Home => self.home(ui),
             Page::Search(q) => self.search_page(ui, q),
             Page::Playlist { title, .. } => self.playlist_page(ui, title),
-            Page::Feed(name, _) => self.list_view(ui, |_, ui, _| {
+            Page::Feed(name, _) => self.list_view(ui, |app, ui, _| {
                 pad(ui, |ui| {
                     ui.add_space(20.0);
                     ui.heading(*name);
                     ui.add_space(14.0);
+                    if *name == "History" {
+                        browse::only_track(ui, &mut app.only);
+                    }
                 });
             }),
             Page::Watch(v) => self.watch_page(ui, v, side.is_some(), &backdrop),
@@ -1558,6 +1584,12 @@ fn short(n: u64) -> String {
     }
 }
 
+/// The page of the video or the Short that `s` links to.
+fn linked(s: &str) -> Option<Page> {
+    let v = Video { id: video_id(s)?, short: s.contains("/shorts/"), ..Default::default() };
+    Some(if v.short { Page::Short(v) } else { Page::Watch(v) })
+}
+
 /// The video in a youtube.com or youtu.be link, or a bare id.
 fn video_id(s: &str) -> Option<String> {
     let s = s.trim();
@@ -1584,6 +1616,7 @@ mod tests {
             assert_eq!(super::video_id(s).as_deref(), Some("aqz-KE-bpKQ"), "{s}");
         }
         assert_eq!(super::video_id("lofi"), None);
+        assert!(matches!(super::linked("youtube.com/shorts/aqz-KE-bpKQ"), Some(super::Page::Short(_))));
     }
 
     #[test]

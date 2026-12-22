@@ -47,9 +47,15 @@ pub struct Video {
     pub length: String,
     /// "1.2M views · 3 days ago".
     pub meta: String,
+    /// A Short, also where its card is a plain video's.
+    pub short: bool,
 }
 
 impl Video {
+    pub fn is_short(&self) -> bool {
+        self.short || self.kind == Kind::Short
+    }
+
     /// 480x360 with black bars: show it with [`THUMB_UV`].
     pub fn thumb(&self) -> String {
         format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", self.id)
@@ -150,6 +156,8 @@ pub struct Streams {
     /// The same call's HLS master playlist, for networks that cut the direct links off at
     /// 1 MiB (HLS asks for a few seconds at a time). None once these streams are the HLS ones.
     pub hls: Option<String>,
+    /// Upright and at most three minutes: what YouTube calls a Short.
+    pub short: bool,
 }
 
 impl Streams {
@@ -523,7 +531,7 @@ fn hls_streams(master: &str) -> anyhow::Result<Streams> {
     let mut audio: Vec<AudioTrack> = audio.iter().filter(|(g, _)| *g == group).map(|(_, a)| AudioTrack { small_url: small(&a.id).unwrap_or_else(|| a.url.clone()), ..a.clone() }).collect();
     anyhow::ensure!(!audio.is_empty(), "no HLS streams");
     audio.sort_by_key(|a| !a.default);
-    Ok(Streams { videos: videos.into_iter().map(|(v, _)| v).collect(), audio, captions: Vec::new(), hls: None })
+    Ok(Streams { videos: videos.into_iter().map(|(v, _)| v).collect(), audio, captions: Vec::new(), hls: None, short: false })
 }
 
 /// An HLS tag's attributes: KEY=value or KEY="quoted, with commas".
@@ -594,10 +602,13 @@ fn streams(r: &Value) -> anyhow::Result<Streams> {
         .flatten()
         .filter_map(|c| Some(Caption { name: text(&c["name"]), lang: str_at(&c["languageCode"]), url: format!("{}&fmt=vtt", c["baseUrl"].as_str()?) }))
         .collect();
+    let upright = formats.iter().find_map(|f| Some(f["height"].as_u64()? > f["width"].as_u64()?)).unwrap_or(false);
+    let secs = r["videoDetails"]["lengthSeconds"].as_str().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     Ok(Streams {
         videos,
         audio,
         captions,
+        short: upright && (1..=180).contains(&secs),
         hls: r["streamingData"]["hlsManifestUrl"].as_str().map(str::to_owned),
     })
 }
@@ -706,6 +717,7 @@ pub(crate) fn from_renderer(r: &Value) -> Option<Video> {
         avatar: str_at(&r["channelThumbnailSupportedRenderers"]["channelThumbnailWithLinkRenderer"]["thumbnail"]["thumbnails"][0]["url"]),
         length: if r["badges"].to_string().contains("LIVE_NOW") { "LIVE".into() } else { text(&r["lengthText"]) },
         meta: meta.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · "),
+        short: r["navigationEndpoint"]["reelWatchEndpoint"].is_object(),
         ..Default::default()
     })
 }
@@ -731,6 +743,7 @@ pub(crate) fn from_lockup(l: &Value) -> Option<Video> {
         avatar: str_at(&avatar["avatar"]["avatarViewModel"]["image"]["sources"][0]["url"]),
         length,
         meta: parts(usize::from(named)).join(" · "),
+        short: l["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]["reelWatchEndpoint"].is_object(),
         ..Default::default()
     })
 }

@@ -4,7 +4,7 @@
 
 use egui::epaint::TextShape;
 use egui::layers::ShapeIdx;
-use egui::{Mesh, Painter, Shape};
+use egui::{Mesh, Painter, Pos2, Shape};
 
 use super::*;
 
@@ -175,6 +175,30 @@ fn edge_mesh(win: Rect, size: f32, turn: f32, lit: f32) -> Mesh {
             if k > 0 {
                 let (row, next) = ((k * ROUND) as u32, ((i + 1) % ROUND) as u32);
                 let (i, above) = (i as u32, row - ROUND as u32);
+                m.add_triangle(above + i, above + next, row + i);
+                m.add_triangle(above + next, row + next, row + i);
+            }
+        }
+    }
+    m
+}
+
+/// Google's colours in a glowing ring round a picture 32 wide, `turn` of the way round; `lit` more when hovered.
+pub(super) fn ring(c: Pos2, turn: f32, lit: f32) -> Mesh {
+    const GOOGLE: [u32; 5] = [0xEA4335, 0xFBBC05, 0x34A853, 0x4285F4, 0xEA4335];
+    /// How far out, and how much of the colour is there: a line with soft sides, and its halo.
+    const RINGS: [(f32, f32); 7] = [(16.8, 0.0), (17.5, 1.0), (19.3, 1.0), (20.0, 0.45), (21.5, 0.22), (23.5, 0.07), (26.0, 0.0)];
+    const ROUND: u32 = 72;
+    let stops = GOOGLE.map(rgb);
+    let mut m = Mesh::default();
+    for (k, (r, a)) in (0..).zip(RINGS) {
+        let a = if k > 2 { a * (1.0 + 0.6 * lit) } else { a };
+        for i in 0..ROUND {
+            let t = i as f32 / ROUND as f32;
+            m.colored_vertex(c + r * egui::Vec2::angled((t + turn) * std::f32::consts::TAU), along(&stops, t).gamma_multiply(a));
+            if k > 0 {
+                let (row, next) = (k * ROUND, (i + 1) % ROUND);
+                let above = row - ROUND;
                 m.add_triangle(above + i, above + next, row + i);
                 m.add_triangle(above + next, row + next, row + i);
             }

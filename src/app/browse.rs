@@ -55,8 +55,8 @@ pub(super) fn target(q: &str) -> Page {
     let q = q.trim();
     let part = |mark: &str| q.split_once(mark).map(|(_, r)| r.split(['&', '?', '/', '#']).next().unwrap_or_default().to_owned()).filter(|r| !r.is_empty());
     let link = q.contains("youtube.com/") || q.contains("youtu.be/");
-    if link && let Some(id) = video_id(q) {
-        return Page::Watch(Video { id, ..Default::default() });
+    if link && let Some(page) = linked(q) {
+        return page;
     }
     if link && let Some(id) = part("list=") {
         return Page::Playlist { id, title: String::new() };
@@ -399,6 +399,8 @@ impl App {
                 let g = Glass::of(ui);
                 let l = &self.list;
                 let rows = matches!(page, Page::Playlist { .. });
+                let pick = (l.found || matches!(page, Page::Feed("History", _))).then_some(self.only);
+                let items = pick.map_or(l.items.as_slice().into(), |p| only(&l.items, p));
                 let tall = l.filters.shorts() || l.channel.as_ref().is_some_and(|c| c.tabs.get(c.tab).is_some_and(|t| t.0 == "Shorts"));
                 if let Some(a) = l.about.as_ref().filter(|_| l.channel.as_ref().is_some_and(|c| c.tab == ABOUT)) {
                     about(ui, &g, a);
@@ -418,17 +420,17 @@ impl App {
                     let feed = if home { self.feed.shelf() } else { Default::default() };
                     let shorts = if home { &feed } else { &l.shorts };
                     let coming = home && shorts.items.is_empty() && self.feed.loading;
-                    let first = if shorts.items.is_empty() && !coming { 0 } else { (2 * columns(ui.available_width(), glass::tune().card).0).min(l.items.len()) };
-                    grid(ui, &l.items[..first], self.saved(), &mut hits);
+                    let first = if shorts.items.is_empty() && !coming { 0 } else { (2 * columns(ui.available_width(), glass::tune().card).0).min(items.len()) };
+                    grid(ui, &items[..first], self.saved(), &mut hits);
                     if coming {
                         heading(ui, &g, "Shorts");
                         bones(ui, &g, false, true, 1);
                     } else if !shorts.items.is_empty() {
                         shelf(ui, &g, usize::MAX, shorts, self.saved(), &mut hits);
                     }
-                    grid(ui, &l.items[first..], self.saved(), &mut hits);
+                    grid(ui, &items[first..], self.saved(), &mut hits);
                 }
-                let nothing = l.items.is_empty() && l.shorts.items.is_empty() && l.channel.as_ref().is_none_or(|c| c.shelves.is_empty());
+                let nothing = items.is_empty() && l.shorts.items.is_empty() && l.channel.as_ref().is_none_or(|c| c.shelves.is_empty());
                 if let Some(e) = &l.error {
                     if notice(ui, &g, "This didn't load", e, Some("Try again")) {
                         // The next page alone, or everything.
@@ -437,7 +439,8 @@ impl App {
                             self.list_page = None;
                         }
                     }
-                } else if l.loading || l.cont.is_some() {
+                // A filter that finds little doesn't fetch a whole history looking.
+                } else if l.loading || (l.cont.is_some() && (pick.unwrap_or(0) == 0 || l.items.len() < 1000)) {
                     let top = ui.cursor().top();
                     if nothing {
                         bones(ui, &g, rows, tall, 3);
@@ -495,7 +498,7 @@ impl App {
                     pin = g.tonal(ui, Some(icon::PIN), label).clicked();
                 });
                 ui.add_space(16.0);
-                let mut names: Vec<&str> = c.tabs.iter().map(|t| t.0.as_str()).collect();
+                let mut names: Vec<&str> = c.tabs.iter().map(|t| if t.0 == "Home" { "All" } else { t.0.as_str() }).collect();
                 if c.about.is_some() {
                     names.push("About");
                 }
@@ -532,12 +535,15 @@ impl App {
                     sort = words(ui, &g, &sorts, app.list.sort);
                 }
                 ui.add_space(20.0);
+                if app.list.found {
+                    only_track(ui, &mut app.only);
+                }
                 if let Some(i) = go {
                     (app.list.found, app.list.find) = (false, String::new());
                     app.channel_tab(if i < names.len() - usize::from(c.about.is_some()) { i } else { ABOUT });
                 } else if find {
                     let (id, q) = (c.id.clone(), app.list.find.trim().to_owned());
-                    app.list.found = true;
+                    (app.list.found, app.only) = (true, 0);
                     app.clear_under();
                     if let Some(c) = &mut app.list.channel {
                         c.sorts.clear();
@@ -715,7 +721,7 @@ pub(super) const FULL_UV: Rect = Rect { min: egui::Pos2::ZERO, max: pos2(1.0, 1.
 
 /// A Short as the video it is: its tall picture has no place among videos.
 pub(super) fn plain(v: &Video) -> Video {
-    Video { kind: Kind::Video, pic: String::new(), ..v.clone() }
+    Video { kind: Kind::Video, pic: String::new(), short: true, ..v.clone() }
 }
 
 /// The page's name, large.
@@ -835,6 +841,26 @@ fn shelf(ui: &mut Ui, g: &Glass, i: usize, s: &Shelf, saved: &[Video], hits: &mu
         && let Some(id) = &s.playlist
     {
         hits.open = Some(Video { kind: Kind::Playlist, id: id.clone(), title: s.title.clone(), ..Default::default() });
+    }
+}
+
+const ONLY: [&str; 3] = ["All", "Videos", "Shorts"];
+
+pub(super) fn only_track(ui: &mut Ui, picked: &mut usize) {
+    if let Some(i) = Glass::of(ui).track(ui, &ONLY, *picked) {
+        *picked = i;
+    }
+    ui.add_space(20.0);
+}
+
+/// Those of `items` that `ONLY`'s `pick` is for. Among videos a Short's card lies down too.
+pub(super) fn only(items: &[Video], pick: usize) -> std::borrow::Cow<'_, [Video]> {
+    let flat = |v: &Video| if v.kind == Kind::Short { plain(v) } else { v.clone() };
+    match pick {
+        0 if items.iter().all(|v| v.kind != Kind::Short) => items.into(),
+        0 => items.iter().map(flat).collect(),
+        1 => items.iter().filter(|v| v.kind == Kind::Video && !v.short).cloned().collect(),
+        _ => items.iter().filter(|v| v.is_short()).map(flat).collect(),
     }
 }
 

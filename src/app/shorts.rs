@@ -148,6 +148,11 @@ impl App {
             Some(Page::Shorts) => true,
             Some(Page::Short(v)) => {
                 let id = v.id.clone();
+                if self.reel(&id).0.is_empty() {
+                    // Alone, or among videos: the feed goes on from it.
+                    let at = self.feed.items.iter().position(|f| !self.feed.seen.contains(&f.id)).unwrap_or(self.feed.items.len());
+                    self.feed.items.insert(at, Video { kind: Kind::Short, ..v.clone() });
+                }
                 if !self.feed.seen.contains(&id) {
                     self.feed.seen.insert(id.clone());
                 }
@@ -180,7 +185,7 @@ impl App {
         let l = &self.list;
         let shelves = l.channel.iter().flat_map(|c| &c.shelves).chain([&l.shorts]).map(|s| &s.items[..]);
         let mut all = shelves.chain([&l.items[..]]).map(|s| (s, false)).chain([(&self.feed.items[..], true)]);
-        all.find(|(s, _)| s.iter().any(|v| v.id == id)).unwrap_or_default()
+        all.find(|(s, _)| s.iter().any(|v| v.id == id) && s.iter().all(Video::is_short)).unwrap_or_default()
     }
 
     /// To the next Short, or the one before.
@@ -563,6 +568,33 @@ mod tests {
         assert!((back.place(0.1) - (1.0 - at)).abs() < 1e-5 && back.before.is_none());
         // Over: nothing to go on from.
         assert_eq!(Slide::after(Some(back), "a".into(), 1.0, 9.0).start, 0.0);
+    }
+
+    #[test]
+    fn a_short_opens_as_one_from_anywhere_and_leads_to_the_feed() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+        let v = |id: &str, short| Video { id: id.into(), short, ..Default::default() };
+        // As History keeps it, between videos.
+        app.list.items = vec![v("x", false), v("s", true), v("y", false)];
+        assert_eq!([0, 1, 2].map(|p| browse::only(&app.list.items, p).len()), [3, 2, 1]);
+        app.feed.items = vec![Video { kind: Kind::Short, ..v("f", false) }];
+        app.open(Page::Watch(v("x", false)));
+        assert!(matches!(app.page(), Page::Watch(_)));
+        app.open(Page::Watch(v("s", true)));
+        app.follow_shorts();
+        for (by, on) in [(1, "f"), (-1, "s")] {
+            app.short_step(by);
+            assert!(matches!(app.page(), Page::Short(v) if v.id == on));
+        }
+        // One nobody said was a Short, until its streams came.
+        app.go(Page::Home);
+        app.open(Page::Watch(v("old", false)));
+        let s = yt::Streams { videos: vec![], audio: vec![], captions: vec![], hls: None, short: true };
+        app.streams.insert("old".into(), (std::time::Instant::now(), Ok(s)));
+        app.pump();
+        assert!(matches!(app.page(), Page::Short(v) if v.id == "old"));
     }
 
     #[test]
