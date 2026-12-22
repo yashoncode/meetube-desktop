@@ -1,0 +1,60 @@
+# One Mac's build, for macos.yml.
+name: One Mac
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        type: string
+        required: true
+      check:
+        type: boolean
+        default: false
+    outputs:
+      # Not so when no Mac was free.
+      started:
+        value: ${{ jobs.package.outputs.started }}
+
+permissions:
+  contents: read
+
+env:
+  RUST: 1.98.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 90
+    outputs:
+      started: ${{ steps.start.outputs.started }}
+    steps:
+      - id: start
+        run: echo started=true >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#*v}\"" <(tr -d '\r' < Cargo.toml)
+      - run: rustup toolchain install $RUST --profile minimal --component clippy && rustup default $RUST
+        shell: bash
+      # Only main's is seen by later tags: a run by hand on main, within the week before a release, makes it faster.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Once is enough: the other Mac only builds.
+      - if: inputs.check
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - if: inputs.check
+        run: cargo test --locked
+      - run: bash packaging/macos.sh
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.os }}
+          path: |
+            target/dist/*.dmg
+            target/dist/*.sha256
+          if-no-files-found: error

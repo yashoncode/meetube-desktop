@@ -14,52 +14,41 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
-env:
-  RUST: 1.98.1
-  CARGO_TERM_COLOR: always
-
 jobs:
-  package:
+  intel:
     if: github.actor == github.repository_owner
-    # GitHub gives up on a job that finds no free Mac for 15 minutes: of three kinds one may be free.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: The tag is the version in Cargo.toml
-        if: github.ref_type == 'tag'
-        shell: bash
-        run: grep -qx "version = \"${GITHUB_REF_NAME#*v}\"" <(tr -d '\r' < Cargo.toml)
-      - run: rustup toolchain install $RUST --profile minimal --component clippy && rustup default $RUST
-        shell: bash
-      # Only main's is seen by later tags: a run by hand on main, within the week before a release, makes it faster.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - run: bash packaging/macos.sh
-        shell: bash
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.os }}
-          path: |
-            target/dist/*.dmg
-            target/dist/*.sha256
-          if-no-files-found: error
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      os: macos-15-intel
+
+  # GitHub gives up on a job that finds no free Mac for 15 minutes: then it is asked again.
+  arm:
+    if: github.actor == github.repository_owner
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      os: macos-15
+      check: true
+  arm-again:
+    needs: arm
+    if: ${{ always() && needs.arm.result != 'success' && needs.arm.result != 'skipped' && needs.arm.outputs.started != 'true' }}
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      os: macos-latest
+      check: true
+  arm-last:
+    needs: arm-again
+    if: ${{ always() && needs.arm-again.result != 'success' && needs.arm-again.result != 'skipped' && needs.arm-again.outputs.started != 'true' }}
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      os: macos-15
+      check: true
 
   # Onto the tag's release, which the first of the systems to get here makes: a beta, out at once, before 1.0;
   # after it a draft.
   release:
     # With those that were built.
-    if: ${{ !cancelled() && github.ref_type == 'tag' }}
-    needs: package
+    if: ${{ always() && github.ref_type == 'tag' && contains(needs.*.result, 'success') }}
+    needs: [intel, arm, arm-again, arm-last]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

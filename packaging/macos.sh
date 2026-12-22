@@ -54,6 +54,11 @@ PLIST
 codesign --force --deep --sign - "$dist/image/MeeTube.app"
 codesign --verify --deep "$dist/image/MeeTube.app"
 ln -s /Applications "$dist/image/Applications"
-hdiutil create -volname MeeTube -srcfolder "$dist/image" -format UDZO "$dist/$name.dmg"
+# On GitHub's machines it is sometimes busy.
+for i in 1 2 3 4 5; do
+    hdiutil create -volname MeeTube -srcfolder "$dist/image" -ov -format UDZO "$dist/$name.dmg" && break
+    [ "$i" = 5 ] && exit 1
+    sleep 5
+done
 cd "$dist"
 shasum -a 256 "$name.dmg" > "$name.dmg.sha256"
