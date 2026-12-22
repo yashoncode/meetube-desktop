@@ -451,8 +451,8 @@ fn video_in(stage: Rect) -> Rect {
 }
 
 /// How big `url`'s picture is, once it is here.
-fn size_of(ui: &Ui, url: &str, size: egui::Vec2) -> Option<egui::Vec2> {
-    match egui::Image::new(url).load_for_size(ui.ctx(), size) {
+fn size_of(ui: &Ui, url: &str) -> Option<egui::Vec2> {
+    match ui.ctx().try_load_texture(url, Default::default(), Default::default()) {
         Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.size),
         _ => None,
     }
@@ -461,7 +461,7 @@ fn size_of(ui: &Ui, url: &str, size: egui::Vec2) -> Option<egui::Vec2> {
 /// The Short's first moment, all of it, in the middle of `rect`.
 pub(super) fn paint_still(ui: &Ui, id: &str, rect: Rect) {
     let url = still(id);
-    if let Some(s) = size_of(ui, &url, rect.size()) {
+    if let Some(s) = size_of(ui, &url) {
         let s = s * (rect.width() / s.x).min(rect.height() / s.y);
         egui::Image::new(url).paint_at(ui, Rect::from_center_size(rect.center(), s));
     }
@@ -469,7 +469,7 @@ pub(super) fn paint_still(ui: &Ui, id: &str, rect: Rect) {
 
 /// The part of `url`'s picture that fills `rect` without being stretched.
 pub(super) fn cover(ui: &Ui, url: &str, rect: Rect) -> Rect {
-    let s = size_of(ui, url, rect.size()).unwrap_or(rect.size());
+    let s = size_of(ui, url).unwrap_or(rect.size());
     let (pic, to) = (s.x / s.y, rect.width() / rect.height());
     Rect::from_center_size(pos2(0.5, 0.5), vec2((to / pic).min(1.0), (pic / to).min(1.0)))
 }

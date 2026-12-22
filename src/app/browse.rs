@@ -6,6 +6,7 @@ use std::hash::{BuildHasher, RandomState};
 use egui::{Id, ScrollArea, TextEdit, Vec2, scroll_area::ScrollBarVisibility};
 
 use super::*;
+use crate::covers;
 use crate::yt::Kind;
 use crate::yt_browse::{About, Channel, DATES, KINDS, LENGTHS, ORDERS, Playlist, Shelf};
 
@@ -566,7 +567,8 @@ impl App {
                 ui.horizontal_top(|ui| {
                     let (r, _) = ui.allocate_exact_size(pic, Sense::hover());
                     if let Some(v) = app.list.items.first() {
-                        picture(ui, &v.thumb(), THUMB_UV, r, glass::radius() as u8);
+                        let (url, uv) = v.thumb_at(r.width() * ui.ctx().pixels_per_point());
+                        picture(ui, &url, uv, r, glass::radius() as u8);
                     }
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
@@ -707,7 +709,7 @@ impl App {
 
 // ---------------------------------------------------------------------- widgets
 
-const FULL_UV: Rect = Rect { min: egui::Pos2::ZERO, max: pos2(1.0, 1.0) };
+pub(super) const FULL_UV: Rect = Rect { min: egui::Pos2::ZERO, max: pos2(1.0, 1.0) };
 
 /// A Short as the video it is: its tall picture has no place among videos.
 pub(super) fn plain(v: &Video) -> Video {
@@ -809,8 +811,8 @@ fn strip(ui: &mut Ui, g: &Glass, id: impl std::hash::Hash + std::fmt::Debug, nam
                 ui.spacing_mut().item_spacing.x = CARD_GAP;
                 for i in 0..n {
                     let r = Rect::from_min_size(ui.cursor().min, vec2(w, h));
-                    // What is out of sight only takes its place.
-                    if ui.is_rect_visible(r.expand(10.0)) {
+                    // What is out of sight only takes its place; the next one's picture is fetched.
+                    if ui.is_rect_visible(r.expand(w)) {
                         ui.allocate_ui(vec2(w, h), |ui| add(ui, i));
                     } else {
                         ui.allocate_space(r.size());
@@ -856,7 +858,10 @@ fn card_height(items: &[Video], w: f32) -> f32 {
 /// A video in one line: its number, if it has one, picture, title and channel, and length.
 fn row(ui: &mut Ui, g: &Glass, v: &Video, w: f32, h: f32, n: Option<usize>, saved: &[Video], hits: &mut Hits) {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let size = vec2((h - 10.0) * 16.0 / 9.0, h - 10.0);
+    let (url, uv) = v.thumb_at(size.x * ui.ctx().pixels_per_point());
     if !ui.is_rect_visible(rect) {
+        covers::ahead(ui, &url, rect);
         return;
     }
     let resp = named(resp, &v.title);
@@ -874,8 +879,8 @@ fn row(ui: &mut Ui, g: &Glass, v: &Video, w: f32, h: f32, n: Option<usize>, save
         ui.painter().text(pos2(x + 18.0, rect.center().y), Align2::CENTER_CENTER, n, FontId::proportional(14.0), g.weak);
         x += 44.0;
     }
-    let pic = Rect::from_min_size(pos2(x, rect.top() + 5.0), vec2((h - 10.0) * 16.0 / 9.0, h - 10.0));
-    picture(ui, &v.thumb(), THUMB_UV, pic, 7);
+    let pic = Rect::from_min_size(pos2(x, rect.top() + 5.0), size);
+    picture(ui, &url, uv, pic, 7);
     let dots = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(32.0, 32.0));
     let length = ui.painter().layout_no_wrap(v.length.clone(), FontId::proportional(13.0), g.weak);
     let end = dots.left() - if n.is_some() { 72.0 } else { 4.0 };
@@ -917,17 +922,26 @@ pub(super) fn quiet_hover(ui: &Ui, g: &Glass, rect: Rect, radius: f32, resp: &eg
     }
 }
 
-/// A picture that fades in over its placeholder.
-pub(super) fn picture(ui: &Ui, url: &str, uv: Rect, rect: Rect, radius: u8) {
-    let img = egui::Image::new(url).uv(uv).show_loading_spinner(false).corner_radius(radius);
-    let ready = matches!(img.load_for_size(ui.ctx(), rect.size()), Ok(egui::load::TexturePoll::Ready { .. }));
-    let t = ui.ctx().animate_bool_with_time(Id::unique(("picture", url)), ready, 0.2);
+/// A picture that fades in over its placeholder, and how far it has.
+pub(super) fn picture(ui: &Ui, url: &str, uv: Rect, rect: Rect, radius: u8) -> f32 {
+    fade_in(ui, url, uv, rect, radius, Glass::of(ui).surf)
+}
+
+/// A picture that fades in over `under`.
+pub(super) fn fade_in(ui: &Ui, url: &str, uv: Rect, rect: Rect, radius: u8, under: Color32) -> f32 {
+    let url = &covers::sized(url, rect.width() * ui.ctx().pixels_per_point());
+    covers::seen(ui.ctx(), url);
+    // Not by `Image::new`: that takes every WebP for an animation, under another name than `ahead`'s.
+    let tex = ui.ctx().try_load_texture(url, Default::default(), Default::default()).ok().and_then(|t| t.texture_id());
+    let ready = tex.is_some();
+    let t = ui.ctx().animate_bool_with_time(Id::unique(("picture", url)), ready, if glass::tune().still { 0.0 } else { 0.2 });
     if t < 1.0 {
-        ui.painter().rect_filled(rect, radius, Glass::of(ui).surf);
+        ui.painter().rect_filled(rect, radius, under);
     }
-    if ready {
-        img.tint(Color32::WHITE.gamma_multiply(t)).paint_at(ui, rect);
+    if let Some(tex) = tex {
+        egui::Image::new((tex, rect.size())).uv(uv).corner_radius(radius).tint(Color32::WHITE.gamma_multiply(t)).paint_at(ui, rect);
     }
+    t
 }
 
 /// A placeholder; a soft light passes over all of them together.

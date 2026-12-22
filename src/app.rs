@@ -11,6 +11,7 @@ use eframe::glow;
 use egui::text::LayoutJob;
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
+use crate::covers;
 use crate::glass::{self, GAP, Glass, INK, Icon, icon, named, paint_icon};
 use crate::loader;
 use crate::mpv;
@@ -283,13 +284,14 @@ impl App {
     pub fn new(cc: &eframe::CreationContext) -> Self {
         let ctx = cc.egui_ctx.clone();
         egui_extras::install_image_loaders(&ctx);
+        let yt = Yt::new();
+        covers::install(&ctx, yt.http.clone(), crate::session::data_dir().filter(|_| !cfg!(test)).map(|d| d.join("covers")));
         let (tx, rx) = channel();
         let get = |key: &str| cc.storage.and_then(|s| s.get_string(key));
         let history: Vec<Video> = get("history").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let saved: Vec<Video> = get("saved").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let settings: Settings = get("settings").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let recent: Vec<String> = get("recent").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let yt = Yt::new();
         tokio::spawn({
             let yt = yt.clone();
             async move { yt.warm().await }
@@ -1388,7 +1390,7 @@ fn avatar(ui: &Ui, url: &str, name: &str, center: egui::Pos2, size: f32) {
     let letter: String = name.chars().find(|c| c.is_alphanumeric()).into_iter().flat_map(char::to_uppercase).collect();
     ui.painter().text(center, Align2::CENTER_CENTER, letter, glass::semibold(size * 0.42), INK);
     if !url.is_empty() {
-        egui::Image::new(url).show_loading_spinner(false).corner_radius((size / 2.0) as u8).paint_at(ui, Rect::from_center_size(center, vec2(size, size)));
+        browse::fade_in(ui, url, browse::FULL_UV, Rect::from_center_size(center, vec2(size, size)), (size / 2.0) as u8, Color32::TRANSPARENT);
     }
 }
 
@@ -1424,6 +1426,7 @@ fn card(ui: &mut Ui, v: &Video, w: f32, saved: &[Video], hits: &mut Hits) {
     let thumb_h = browse::picture_height(v.kind == Kind::Short, w);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, thumb_h + CARD_TEXT), Sense::click());
     if !ui.is_rect_visible(rect) {
+        covers::ahead(ui, &cover(ui, v, w).0, rect);
         return;
     }
     let resp = named(resp, &v.title);
@@ -1490,21 +1493,26 @@ fn card_menu(ui: &mut Ui, v: &Video, saved: &[Video], hits: &mut Hits, resp: &eg
     });
 }
 
+/// The picture for `v` at `w` points wide, and the part of it to show.
+fn cover(ui: &Ui, v: &Video, w: f32) -> (String, Rect) {
+    if v.pic.is_empty() { v.thumb_at(w * ui.ctx().pixels_per_point()) } else { (v.pic.clone(), browse::FULL_UV) }
+}
+
 fn thumb(ui: &mut Ui, v: &Video, rect: Rect, radius: u8) {
-    if v.pic.is_empty() {
-        browse::picture(ui, &v.thumb(), THUMB_UV, rect, radius);
-    } else {
-        browse::picture(ui, &v.pic, shorts::cover(ui, &v.pic, rect), rect, radius);
-    }
+    let (url, uv) = cover(ui, v, rect.width());
+    let uv = if v.pic.is_empty() { uv } else { shorts::cover(ui, &url, rect) };
+    let shown = browse::picture(ui, &url, uv, rect, radius);
     if !v.length.is_empty() {
         let galley = ui.painter().layout_no_wrap(v.length.clone(), glass::semibold(12.0), Color32::WHITE);
-        let badge = Rect::from_min_size(rect.right_bottom() - galley.size() - vec2(18.0, 12.0), galley.size() + vec2(12.0, 6.0));
+        let badge = Rect::from_min_size(rect.right_bottom() - galley.size() - vec2(22.0, 12.0), galley.size() + vec2(16.0, 6.0));
         let badge = if v.kind == Kind::Playlist { badge.with_min_x(badge.left() - 18.0) } else { badge };
-        ui.painter().rect_filled(badge, 6.0, Color32::from_black_alpha(190));
+        let part = |p: egui::Pos2| pos2((p.x - rect.left()) / rect.width(), (p.y - rect.top()) / rect.height());
+        let soft = covers::soft_of(ui.ctx(), &url).map(|tex| (tex, Rect::from_min_max(part(badge.min), part(badge.max)), shown));
+        glass::pill(ui.painter(), soft, badge, v.length == "LIVE");
         if v.kind == Kind::Playlist {
-            paint_icon(ui, icon::PLAYLIST, badge.left_center() + vec2(12.0, 0.5), 14.0, Color32::WHITE);
+            paint_icon(ui, icon::PLAYLIST, badge.left_center() + vec2(15.0, 0.5), 14.0, Color32::WHITE);
         }
-        ui.painter().galley(badge.max - galley.size() - vec2(6.0, 3.0), galley, Color32::WHITE);
+        ui.painter().galley(badge.max - galley.size() - vec2(8.0, 3.0), galley, Color32::WHITE);
     }
 }
 

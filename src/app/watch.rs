@@ -768,6 +768,7 @@ fn related_list(ui: &mut Ui, items: &[Video], saved: &[Video], hits: &mut Hits) 
     for v in items {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
         if !ui.is_rect_visible(rect) {
+            covers::ahead(ui, &cover(ui, v, row_parts(rect).0.width()).0, rect);
             continue;
         }
         let resp = named(resp, &v.title);

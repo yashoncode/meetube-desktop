@@ -444,7 +444,25 @@ pub fn frost(p: &Painter, video: Option<(egui::TextureId, Rect)>, rect: Rect, ra
             p.add(egui::epaint::RectShape::filled(rect, radius, Color32::from_white_alpha((255.0 / (i + 1) as f32).round() as u8)).with_texture(tex, Rect::from_min_max(uv(rect.min), uv(rect.max))));
         }
     }
-    p.rect_filled(rect, radius, Color32::from_black_alpha(if video.is_some() { 115 } else { 150 }));
+    smoke(p, rect, radius, Color32::from_black_alpha(if video.is_some() { 115 } else { 150 }));
+}
+
+/// The pill under a label on a picture. `soft` is the picture's few pixels, the part of them under
+/// the pill, and how far it has faded in: one quad, as there can be dozens on a page.
+pub fn pill(p: &Painter, soft: Option<(egui::TextureId, Rect, f32)>, rect: Rect, live: bool) {
+    let r = rect.height() / 2.0;
+    let mut clear = 0.0;
+    if let Some((tex, uv, t)) = soft {
+        clear = t;
+        p.add(egui::epaint::RectShape::filled(rect, r, Color32::WHITE.gamma_multiply(t)).with_texture(tex, uv));
+    }
+    smoke(p, rect, r, if live { Color32::from_rgba_unmultiplied(211, 47, 47, 204) } else { Color32::from_black_alpha(egui::lerp(150.0..=64.0, clear) as u8) });
+    p.rect_stroke(rect, r, Stroke::new(1.0, Color32::from_white_alpha(40)), StrokeKind::Inside);
+}
+
+/// A tint, the light on it and its rim.
+fn smoke(p: &Painter, rect: Rect, radius: f32, tint: Color32) {
+    p.rect_filled(rect, radius, tint);
     fade(p, rect, radius, Color32::from_white_alpha(16), Color32::from_white_alpha(4));
     rim(p, rect, radius, Color32::from_white_alpha(18), Color32::from_white_alpha(40));
 }

@@ -54,6 +54,16 @@ impl Video {
     pub fn thumb(&self) -> String {
         format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", self.id)
     }
+
+    /// The smallest picture that is sharp `px` pixels wide, and the part of it to show.
+    pub fn thumb_at(&self, px: f32) -> (String, egui::Rect) {
+        let (name, uv) = match px {
+            ..=330.0 => ("mqdefault", egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0))),
+            ..=520.0 => ("hqdefault", THUMB_UV),
+            _ => ("sddefault", THUMB_UV),
+        };
+        (format!("https://i.ytimg.com/vi/{}/{name}.jpg", self.id), uv)
+    }
 }
 
 /// The 16:9 picture inside `hqdefault`'s 4:3.
@@ -728,6 +738,15 @@ pub(crate) fn from_lockup(l: &Value) -> Option<Video> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_no_bigger_than_needed() {
+        let v = Video { id: "x".into(), ..Default::default() };
+        for (px, name, uv) in [(210.0, "mqdefault", 1.0), (450.0, "hqdefault", 0.875), (556.0, "sddefault", 0.875)] {
+            let (url, part) = v.thumb_at(px);
+            assert!(url.contains(name) && part.max.y == uv, "{px}: {url}");
+        }
+    }
 
     #[tokio::test]
     async fn a_request_turned_away_is_sent_once_more() {
