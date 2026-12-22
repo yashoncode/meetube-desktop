@@ -20,11 +20,21 @@ cp LICENSE THIRD_PARTY.md assets/fonts/OFL.txt "$app/Resources/"
 # libmpv, and all it needs that isn't the system's.
 cp "$(brew --prefix mpv)/lib/libmpv.2.dylib" "$app/Frameworks/"
 chmod u+w "$app/Frameworks/libmpv.2.dylib"
+# dylibbundler names the libraries it copies, but not this one.
+install_name_tool -id @loader_path/libmpv.2.dylib "$app/Frameworks/libmpv.2.dylib"
 dylibbundler -of -b -x "$app/Frameworks/libmpv.2.dylib" -d "$app/Frameworks/" -p @loader_path/ < /dev/null
 if otool -L "$app"/Frameworks/*.dylib | grep -E '^\s+(/opt/homebrew|/usr/local)'; then
     echo 'a library still points outside the app' >&2
     exit 1
 fi
+# dylibbundler turns every search path into the same one, and macOS loads no library that has one twice.
+for lib in "$app"/Frameworks/*.dylib; do
+    otool -l "$lib" | grep LC_RPATH > /dev/null || continue
+    for path in @loader_path/ /usr/lib/swift; do
+        while install_name_tool -delete_rpath "$path" "$lib" 2> /dev/null; do :; done
+    done
+    install_name_tool -add_rpath @loader_path/ -add_rpath /usr/lib/swift "$lib"
+done
 
 icons=$dist/icon.iconset
 mkdir "$icons"
@@ -53,6 +63,17 @@ PLIST
 # Apple silicon runs nothing without at least this.
 codesign --force --deep --sign - "$dist/image/MeeTube.app"
 codesign --verify --deep "$dist/image/MeeTube.app"
+# The player has to load from inside the app.
+cc -x c -o "$dist/load" - <<'C'
+#include <dlfcn.h>
+#include <stdio.h>
+int main(int n, char **a) {
+    if (n == 2 && dlopen(a[1], RTLD_NOW)) return 0;
+    fprintf(stderr, "%s\n", dlerror());
+    return 1;
+}
+C
+"$dist/load" "$PWD/$app/Frameworks/libmpv.2.dylib"
 ln -s /Applications "$dist/image/Applications"
 # On GitHub's machines it is sometimes busy.
 for i in 1 2 3 4 5; do
