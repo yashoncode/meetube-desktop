@@ -1,4 +1,4 @@
-# Both Mac builds on codemagic.io, for when GitHub has no free Mac (.github/workflows/macos.yml).
+# Both Mac builds, on codemagic.io.
 # Only by hand: nothing here starts it.
 workflows:
   macos:

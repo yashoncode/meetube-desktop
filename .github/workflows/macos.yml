@@ -1,12 +1,11 @@
-# `mac-v<version>` builds for the Mac alone, onto the release v<version>.
-# Only by hand (Run workflow), or when the owner pushes a version tag. Apart from the other systems':
-# one that waits for a machine holds up none of them.
+# The Mac builds come from Codemagic (codemagic.yaml). This one is only by hand (Run workflow), or when
+# the owner pushes `mac-v<version>`: onto the release v<version>.
 name: macOS
 
 on:
   workflow_dispatch:
   push:
-    tags: ['v*', 'mac-v*']
+    tags: ['mac-v*']
 
 permissions:
   contents: read
