@@ -6,6 +6,7 @@ own licences:
 | Part | Licence | Where it is |
 |:--|:--|:--|
 | [libmpv](https://mpv.io) with FFmpeg, libass, libplacebo, x264, x265 and others inside | GPL (see below) | `libmpv-2.dll`, a file of its own in the Windows downloads, loaded at run time. Not in this repository. |
+| [Vulkan loader](https://github.com/KhronosGroup/Vulkan-Loader), LunarG's build | Apache 2.0 and MIT | `vulkan-1.dll` in the Windows downloads, text in `licenses/vulkan-loader.txt`. Not in this repository. |
 | [Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk) | SIL Open Font License 1.1, [text](assets/fonts/OFL.txt) | `assets/fonts`, inside the exe |
 | egui's fallback fonts (Ubuntu Light, Noto Emoji, emoji-icon-font, Hack) | Ubuntu Font Licence 1.0, OFL 1.1, MIT, and Hack's own (MIT and Bitstream Vera) | In the `epaint_default_fonts` crate, inside the exe |
 | Google's [Material Icons](https://github.com/google/material-design-icons) | Apache 2.0 | `bookmark`, `bookmark_fill`, `cc`, `cc_off`, `close`, `dislike`, `fullscreen`, `fullscreen_exit`, `like`, `more`, `mute`, `search`, `settings` and `volume` in `assets/icons`, inside the exe |

@@ -8,8 +8,18 @@ Every MeeTube Desktop release, newest first.
 
 | Version | Released | Highlights |
 | :-- | :-- | :-- |
+| [**0.1.7** Beta](#017-beta) | 2026-12-23 | Video plays on PCs without Vulkan |
 | [**0.1.6** Beta](#016-beta) | 2026-12-23 | Downloads, 17 more languages |
 | [**0.1.5** Beta](#015-beta) | 2026-12-23 | Hello, desktop |
+
+## 0.1.7 Beta
+
+> **Video on PCs without Vulkan**<br>
+> 📅 2026-12-23
+
+### 🐛 Fixes
+
+- **"libmpv-2.dll didn't load":** on Windows PCs without Vulkan, like older ones and virtual machines, no video played. MeeTube now brings the missing file itself, so there is nothing to install.
 
 ## 0.1.6 Beta
 

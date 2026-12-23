@@ -214,7 +214,7 @@ fn cut(from: Option<f64>, pos: f64, dur: f64, eof: bool) -> Option<f64> {
 impl Player {
     /// Needs the window's GL context current (it is, during `App::ui`).
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
-        let api = API.get_or_init(|| Api::load().map_err(|e| format!("The video player, {}, didn't load. It belongs next to the app, and needs a graphics driver with Vulkan. ({e})", LIB[LIB.len() - 1]))).as_ref().map_err(Clone::clone)?;
+        let api = API.get_or_init(|| Api::load().map_err(|e| format!("The video player, {}, didn't load. It, or a file it needs, is missing. ({e})", LIB[LIB.len() - 1]))).as_ref().map_err(Clone::clone)?;
         // SAFETY: the calls follow client.h and render.h: options before initialize, the render
         // context created on the thread whose GL context is current, freed before the handle.
         unsafe {

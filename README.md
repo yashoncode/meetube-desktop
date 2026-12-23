@@ -55,7 +55,7 @@ This is a beta. Linux and macOS are little tried, and **signing in works only on
 - Open the `dmg` and drag MeeTube to Applications.
 - It isn't signed by Apple: after the first try to open it, allow it in System Settings > Privacy & Security.
 
-Playing video needs a graphics driver with OpenGL and Vulkan. The Linux and macOS files each have a `.sha256` beside them.
+Playing video needs a graphics driver with OpenGL. The Linux and macOS files each have a `.sha256` beside them.
 
 The app offers each new version, betas too. They are also on the releases page and on [Telegram](https://t.me/meetubecommunity).
 
@@ -162,7 +162,7 @@ cargo test
 cargo run -r
 ```
 
-The player needs `libmpv-2.dll` next to `meetube.exe` (Linux: `libmpv.so.2` from the system). On Windows, `packaging/windows.ps1` gets a pinned one, builds everything and puts the zip in `target/dist`, with the installer too if Inno Setup 6 is there.
+The player needs `libmpv-2.dll` next to `meetube.exe` (Linux: `libmpv.so.2` from the system), and that needs `vulkan-1.dll`, from the graphics driver or next to it. On Windows, `packaging/windows.ps1` gets pinned ones, builds everything and puts the zip in `target/dist`, with the installer too if Inno Setup 6 is there.
 
 `MEETUBE_DATA=<file>` keeps the settings and history in another file, to try things out.
 

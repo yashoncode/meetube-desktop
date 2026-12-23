@@ -10,6 +10,10 @@ $version = [regex]::Match((Get-Content "$root\Cargo.toml" -Raw), '(?m)^version =
 # libmpv as shinchiro builds it. SourceForge keeps old builds; the GitHub releases go after a while.
 $mpv = 'mpv-dev-x86_64-20261108-git-55d3feb45c'
 $mpvSha = '7c147cb7ceaba717414e782ef4398de728f679db6e86daaa8aeb175670cb7994'
+# libmpv-2.dll can't load without vulkan-1.dll, which a PC gets only with a graphics driver that has
+# Vulkan. Old PCs and virtual machines have none; with this loader there, video plays without Vulkan.
+$vulkan = '1.4.370.0'
+$vulkanSha = 'c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f'
 
 function Test-Exit([string]$what) { if ($LASTEXITCODE) { throw "$what failed ($LASTEXITCODE)" } }
 
@@ -28,6 +32,43 @@ if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $mpvSha) {
 # Windows 11's tar reads 7z too.
 if (Get-Command 7z -ErrorAction SilentlyContinue) { 7z e $archive "-o$app" libmpv-2.dll -y | Out-Null } else { & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $app libmpv-2.dll }
 Test-Exit 'unpacking libmpv'
+
+$archive = "$root\target\vulkan-runtime-$vulkan.zip"
+if (-not (Test-Path $archive)) {
+    curl.exe -sSfL --retry 5 --retry-all-errors -o $archive "https://sdk.lunarg.com/sdk/download/$vulkan/windows/vulkan-runtime-components.zip"
+    Test-Exit 'downloading the Vulkan loader'
+}
+if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $vulkanSha) {
+    Remove-Item $archive
+    throw 'the Vulkan loader is not the pinned file: its checksum differs'
+}
+Expand-Archive $archive "$root\target\vulkan" -Force
+$runtime = "$root\target\vulkan\VulkanRT-X64-$vulkan-Components"
+Copy-Item "$runtime\x64\vulkan-1.dll" $app
+Copy-Item "$runtime\VulkanRT-License.txt" "$app\licenses\vulkan-loader.txt"
+
+# Every DLL that libmpv needs is Windows 10's own or in the app. Not a test load: this PC may have more
+# than others do. A new one here: ship it, or add it once it is known to be in every Windows 10.
+$inWindows = 'advapi32 avicap32 avrt bcrypt bcryptprimitives crypt32 d2d1 dwmapi dwrite gdi32 imm32 iphlpapi kernel32 normaliz ntdll ole32 oleaut32 opengl32 secur32 setupapi shcore shell32 shlwapi user32 uxtheme version winmm wldap32 ws2_32'.Split(' ')
+$b = [IO.File]::ReadAllBytes("$app\libmpv-2.dll")
+$pe = [BitConverter]::ToInt32($b, 60)
+$sections = $pe + 24 + [BitConverter]::ToUInt16($b, $pe + 20)
+function Get-Offset([uint32]$rva) {
+    for ($i = 0; $i -lt [BitConverter]::ToUInt16($b, $pe + 6); $i++) {
+        $s = $sections + 40 * $i
+        $va = [BitConverter]::ToUInt32($b, $s + 12)
+        if ($rva -ge $va -and $rva -lt $va + [BitConverter]::ToUInt32($b, $s + 16)) { return $rva - $va + [BitConverter]::ToUInt32($b, $s + 20) }
+    }
+    throw "libmpv-2.dll: no section has $rva"
+}
+$needs = @()
+for ($d = Get-Offset ([BitConverter]::ToUInt32($b, $pe + 24 + 120)); $name = [BitConverter]::ToUInt32($b, $d + 12); $d += 20) {
+    $at = Get-Offset $name
+    $needs += [Text.Encoding]::ASCII.GetString($b, $at, [Array]::IndexOf($b, [byte]0, [int]$at) - $at)
+}
+if (-not $needs) { throw 'libmpv-2.dll: no imports found' }
+$missing = $needs | Where-Object { $_ -notlike 'api-ms-win-*' -and ($_ -replace '\.dll$') -notin $inWindows -and -not (Test-Path "$app\$_") }
+if ($missing) { throw "libmpv-2.dll needs $($missing -join ', '), which not every PC has" }
 
 Push-Location $root
 try {
