@@ -1,7 +1,7 @@
 //! A quiet window: the page sits straight on it, with a hint of the video's colours. Glass is for
 //! what floats: the search field and the controls over the video, which blur what is behind them.
 //! Schibsted Grotesk and the icons are bundled; Segoe UI and Nirmala UI (Indian scripts) stand
-//! behind the font.
+//! behind the font, then any font of the system's (eframe's `system_fonts`).
 
 use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -802,6 +802,21 @@ mod tests {
             ui.label(egui::RichText::new("Aa").font(bold(20.0)));
         }).textures_delta.clear();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Comments come in every script. On Linux it takes the fonts-noto packages.
+    #[test]
+    #[ignore = "depends on the fonts of this computer"]
+    fn the_systems_fonts_draw_every_script() {
+        let ctx = egui::Context::default();
+        ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+        fonts(&ctx, 0, "").unwrap();
+        ctx.run_ui(Default::default(), |ui| {
+            for font in [FontId::proportional(14.0), semibold(14.0), bold(14.0)] {
+                let missing: String = "മதहతಕবગਸกعא日这한".chars().filter(|c| !ui.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
+                assert!(missing.is_empty(), "{font:?}: {missing}");
+            }
+        }).textures_delta.clear();
     }
 
     #[test]

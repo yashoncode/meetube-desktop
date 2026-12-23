@@ -48,6 +48,7 @@ This is a beta. Linux and macOS are little tried, and **signing in works only on
 
 - Unpack the `tar.gz` and run `meetube`.
 - It needs the system's libmpv: `libmpv2` on Debian and Ubuntu.
+- Other scripts, like Malayalam or Japanese, are drawn with your system's fonts. If you see boxes, install the Noto fonts: `fonts-noto-core` and `fonts-noto-cjk` on Debian and Ubuntu.
 
 **macOS**
 

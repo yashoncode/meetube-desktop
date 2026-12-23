@@ -25,6 +25,7 @@ Every MeeTube Desktop release, newest first.
 ### 🐛 Fixes
 
 - **Likes and comments:** their counts now come from YouTube, so they no longer go missing on some videos and Shorts. Where the uploader hides the likes, the button says Like.
+- **No more boxes for letters:** on Linux and Mac, text in Malayalam, Hindi, Japanese, Arabic and other scripts is now drawn with your system's fonts. On Linux you may need the Noto fonts.
 - **Staying signed in:** on Windows, MeeTube now renews your sign-in while it runs. It used to end after about an hour. Sign in once more after this update.
 
 ## 0.1.5 Beta

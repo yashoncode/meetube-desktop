@@ -41,6 +41,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Every script has a font
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends fontconfig fonts-noto-core fonts-noto-cjk
+          cargo test --locked the_systems_fonts -- --ignored
       - run: bash packaging/linux.sh
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
