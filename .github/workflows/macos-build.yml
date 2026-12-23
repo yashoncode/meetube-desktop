@@ -34,10 +34,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The tag is the version in Cargo.toml
+      - name: The tag is the version in Cargo.toml, and the changelog has it
         if: github.ref_type == 'tag'
         shell: bash
-        run: grep -qx "version = \"${GITHUB_REF_NAME#*v}\"" <(tr -d '\r' < Cargo.toml)
+        run: |
+          version=${GITHUB_REF_NAME#*v}
+          grep -qx "version = \"$version\"" <(tr -d '\r' < Cargo.toml)
+          grep -Eq "^## ${version//./\\.}( |$)" <(tr -d '\r' < CHANGELOG.md) || { echo "::error::CHANGELOG.md says nothing about $version"; exit 1; }
       - run: rustup toolchain install $RUST --profile minimal --component clippy && rustup default $RUST
         shell: bash
       # Only main's is seen by later tags: a run by hand on main, within the week before a release, makes it faster.

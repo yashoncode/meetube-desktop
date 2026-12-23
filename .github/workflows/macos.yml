@@ -43,8 +43,7 @@ jobs:
       os: macos-15
       check: true
 
-  # Onto the tag's release, which the first of the systems to get here makes: a beta, out at once, before 1.0;
-  # after it a draft.
+  # Onto the tag's release, with this version's part of CHANGELOG.md as its notes.
   release:
     # With those that were built.
     if: ${{ always() && github.ref_type == 'tag' && contains(needs.*.result, 'success') }}
@@ -54,20 +53,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: macos-*
           merge-multiple: true
           path: dist
-      - run: |
-          tag=${GITHUB_REF_NAME#mac-}
-          case "$tag" in
-            v0.*) kind=--latest beta=" Beta" ;;
-            *) kind=--draft beta= ;;
-          esac
-          # Another system's may have made it a moment ago.
-          gh release view "$tag" || gh release create "$tag" $kind --verify-tag --generate-notes --title "MeeTube Desktop ${tag#v}$beta" || sleep 5
-          gh release upload "$tag" dist/* --clobber
+      - run: bash packaging/release.sh "${GITHUB_REF_NAME#mac-}"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
