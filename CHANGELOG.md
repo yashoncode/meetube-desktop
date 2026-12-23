@@ -8,13 +8,13 @@ Every MeeTube Desktop release, newest first.
 
 | Version | Released | Highlights |
 | :-- | :-- | :-- |
-| [**0.1.6** Beta](#016-beta) | Not yet | Downloads, 17 more languages |
+| [**0.1.6** Beta](#016-beta) | 2026-12-23 | Downloads, 17 more languages |
 | [**0.1.5** Beta](#015-beta) | 2026-12-23 | Hello, desktop |
 
 ## 0.1.6 Beta
 
 > **Downloads**<br>
-> 📅 not released yet
+> 📅 2026-12-23
 
 ### ✨ Highlights
 

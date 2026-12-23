@@ -5,7 +5,7 @@
 <p align="center"><a href="https://github.com/yashoncode/meetube-desktop/releases"><img src="https://img.shields.io/badge/Download-the%20beta-E50914?style=for-the-badge" height="44" alt="Download the beta"></a></p>
 
 <p align="center">
-<a href="https://github.com/yashoncode/meetube-desktop/releases"><img src="https://img.shields.io/badge/beta-0.1.5-8b5cf6?style=for-the-badge" height="22" alt="Beta 0.1.5"></a>
+<a href="https://github.com/yashoncode/meetube-desktop/releases"><img src="https://img.shields.io/badge/beta-0.1.6-8b5cf6?style=for-the-badge" height="22" alt="Beta 0.1.6"></a>
 <a href="#which-file-do-i-pick"><img src="https://img.shields.io/badge/Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-24292f?style=for-the-badge" height="22" alt="For Windows, Linux and macOS"></a>
 <a href="https://ko-fi.com/yashwynth"><img src="https://img.shields.io/badge/Ko--fi-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white" height="22" alt="Support on Ko-fi"></a>
 <a href="https://buymeacoffee.com/yashwynth"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=000000" height="22" alt="Buy me a coffee"></a>
