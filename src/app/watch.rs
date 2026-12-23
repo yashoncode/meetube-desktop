@@ -94,7 +94,7 @@ impl Panel {
             self.copied = Some(now);
         }
         if self.copied.is_some_and(|at| now - at < 1.5) {
-            share.show_tooltip_text("Link copied");
+            share.show_tooltip_text(tr("Link copied"));
             share.ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
@@ -368,7 +368,7 @@ impl App {
             Some(Ok(w)) => w,
             Some(Err(e)) => {
                 let e = e.clone();
-                heading(ui, if video.title.is_empty() { "This video didn't load" } else { &video.title });
+                heading(ui, if video.title.is_empty() { tr("This video didn't load") } else { &video.title });
                 if failed(ui, &e) {
                     self.watches.remove(&video.id);
                     self.streams.remove(&video.id);
@@ -423,21 +423,19 @@ impl App {
                 self.subscribe(&video.id);
             }
             // The buttons stay together, under the channel when they don't fit beside it.
-            let votes = self.votes.get(&video.id).map(|(l, d)| (short(*l), short(*d)));
+            let [likes, dislikes] = self.votes(&video.id);
             let room = ui.available_size_before_wrap().x;
-            if room < 390.0 {
+            if room < 442.0 {
                 ui.end_row();
             } else if self.settings.cinema {
                 // At the column's right end, as on youtube.com.
-                let w = votes.as_ref().map_or(0.0, |(l, d)| g.connected_w(ui, l) + g.connected_w(ui, d) + 8.0) + 3.0 * 44.0 + 2.0 * 8.0;
+                let w = g.connected_w(ui, &likes) + g.connected_w(ui, &dislikes) + 8.0 + 4.0 * 44.0 + 3.0 * 8.0;
                 ui.add_space((room - w - 1.0).max(0.0));
             }
-            if let Some((likes, dislikes)) = votes {
-                let (up, down) = (liked == Some(true), liked == Some(false));
-                let [like, dislike] = g.connected(ui, [(if up { icon::LIKE_FILL } else { icon::LIKE }, &likes, if up { "Unlike" } else { "Like" }), (if down { icon::DISLIKE_FILL } else { icon::DISLIKE }, &dislikes, "Dislike (count from Return YouTube Dislike)")]);
-                if account::CAN_SIGN_IN && (like.clicked() || dislike.clicked()) {
-                    self.rate(&video.id, like.clicked());
-                }
+            let (up, down) = (liked == Some(true), liked == Some(false));
+            let [like, dislike] = g.connected(ui, [(if up { icon::LIKE_FILL } else { icon::LIKE }, &likes, if up { "Unlike" } else { "Like" }), (if down { icon::DISLIKE_FILL } else { icon::DISLIKE }, &dislikes, "Dislike (count from Return YouTube Dislike)")]);
+            if account::CAN_SIGN_IN && (like.clicked() || dislike.clicked()) {
+                self.rate(&video.id, like.clicked());
             }
             let url = format!("https://www.youtube.com/watch?v={}", video.id);
             let now = ui.input(|i| i.time);
@@ -448,25 +446,26 @@ impl App {
             if g.icon_button(ui, if saved { icon::BOOKMARK_FILL } else { icon::BOOKMARK }, 44.0, true, if saved { "Take it off Watch later" } else { "Watch later" }).clicked() {
                 self.toggle_saved(&full);
             }
+            self.download_button(ui, &g, &full);
             let more = g.icon_button(ui, icon::MORE, 44.0, true, "More");
             let at = self.position_in(&video.id).filter(|at| *at >= 1.0);
             let transcript = self.tabs_of(video).iter().any(|t| t.0 == TRANSCRIPT);
             egui::Popup::menu(&more).show(|ui| {
-                if ui.button("Copy link").clicked() {
+                if ui.button(tr("Copy link")).clicked() {
                     copy = Some(url.clone());
                 }
                 if let Some(at) = at
-                    && ui.button(format!("Copy link at {}", hms(at))).clicked()
+                    && ui.button(trf!("Copy link at {}", hms(at))).clicked()
                 {
                     copy = Some(format!("{url}&t={}s", at as u64));
                 }
-                if ui.button("Open on youtube.com").clicked() {
+                if ui.button(tr("Open on youtube.com")).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
                 }
-                if ui.button(if saved { "Remove from Watch later" } else { "Watch later" }).clicked() {
+                if ui.button(tr(if saved { "Remove from Watch later" } else { "Watch later" })).clicked() {
                     self.toggle_saved(&full);
                 }
-                if transcript && ui.button("Transcript").clicked() {
+                if transcript && ui.button(tr("Transcript")).clicked() {
                     self.side_tab = TRANSCRIPT;
                 }
             });
@@ -526,7 +525,7 @@ impl App {
             if (whole || cut) && quiet(ui, if whole { "Show less" } else { "Show more" }).clicked() {
                 toggle = Some(DESCRIPTION);
             }
-            if !chapters.is_empty() && quiet(ui, &if listed { "Hide chapters".to_owned() } else { format!("{} chapters", chapters.len()) }).clicked() {
+            if !chapters.is_empty() && quiet(ui, &if listed { tr("Hide chapters").to_owned() } else { trf!("{} chapters", chapters.len()) }).clicked() {
                 toggle = Some(CHAPTERS);
             }
         });
@@ -583,7 +582,7 @@ impl App {
         let mut sort = None;
         ui.horizontal(|ui| {
             ui.set_min_height(36.0);
-            let count = if self.panel.count.is_empty() { "Comments".to_owned() } else { format!("{} comments", self.panel.count) };
+            let count = if self.panel.count.is_empty() { tr("Comments").to_owned() } else { trf!("{} comments", self.panel.count) };
             ui.label(RichText::new(count).font(glass::semibold(15.0)).color(g.text));
             if self.panel.sorts[1].is_some() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -616,7 +615,7 @@ impl App {
                 acts.push(Act::Load(None));
             }
         } else if t.items.is_empty() {
-            ui.weak("No comments yet.");
+            ui.weak(tr("No comments yet."));
         }
         if let Some(newest) = sort {
             return self.sort_comments(newest);
@@ -678,14 +677,14 @@ impl App {
             None => return (0..12).for_each(|i| bone(ui, [0.9, 0.7, 0.8][i % 3], 14.0)),
         };
         if lines.is_empty() {
-            ui.weak("This video's captions have no words.");
+            ui.weak(tr("This video's captions have no words."));
             return;
         }
         let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         ui.painter().rect_filled(field, 18.0, g.surf);
         paint_icon(ui, icon::SEARCH, pos2(field.left() + 18.0, field.center().y), 16.0, g.weak);
         let edit = Rect::from_min_max(pos2(field.left() + 34.0, field.top() + 4.0), field.max - vec2(12.0, 4.0));
-        ui.put(edit, egui::TextEdit::singleline(&mut panel.find).hint_text("Find in transcript").frame(egui::Frame::NONE).align(Align2::LEFT_CENTER));
+        ui.put(edit, egui::TextEdit::singleline(&mut panel.find).hint_text(tr("Find in transcript")).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER));
         ui.add_space(4.0);
         let find = panel.find.trim().to_lowercase();
         let here = at.and_then(|at| lines.iter().rposition(|l| l.at <= at));
@@ -710,7 +709,7 @@ impl App {
                 });
             }
             if none {
-                ui.weak("Nothing found.");
+                ui.weak(tr("Nothing found."));
             }
             ui.add_space(16.0);
         });
@@ -746,7 +745,7 @@ impl App {
         }
         if self.panel.chat.is_empty() {
             if self.panel.chat_next.is_some() {
-                ui.weak("No messages yet.");
+                ui.weak(tr("No messages yet."));
             } else {
                 (0..8).for_each(|_| comment_bones(ui, 24.0));
             }
@@ -814,13 +813,13 @@ fn related_list(ui: &mut Ui, items: &[Video], saved: &[Video], hits: &mut Hits) 
         }
         egui::Popup::menu(&more).show(|ui| {
             let url = format!("https://www.youtube.com/watch?v={}", v.id);
-            if ui.button(if saved.iter().any(|s| s.id == v.id) { "Remove from Watch later" } else { "Watch later" }).clicked() {
+            if ui.button(tr(if saved.iter().any(|s| s.id == v.id) { "Remove from Watch later" } else { "Watch later" })).clicked() {
                 hits.save = Some(v.clone());
             }
-            if ui.button("Open in browser").clicked() {
+            if ui.button(tr("Open in browser")).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
             }
-            if ui.button("Copy link").clicked() {
+            if ui.button(tr("Copy link")).clicked() {
                 ui.ctx().copy_text(url);
             }
         });
@@ -875,7 +874,7 @@ pub(super) fn comment_bones(ui: &mut Ui, size: f32) {
 
 /// What went wrong, and whether Try again was clicked.
 pub(super) fn failed(ui: &mut Ui, e: &str) -> bool {
-    ui.label(RichText::new(e).color(Glass::of(ui).weak));
+    ui.label(RichText::new(tr(e)).color(Glass::of(ui).weak));
     Glass::of(ui).tonal(ui, None, "Try again").clicked()
 }
 
@@ -918,7 +917,7 @@ fn quiet(ui: &mut Ui, label: &str) -> egui::Response {
 /// One of a few words to pick from.
 fn choice(ui: &mut Ui, label: &str, on: bool) -> egui::Response {
     let g = Glass::of(ui);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), glass::semibold(13.0), Color32::PLACEHOLDER);
+    let galley = ui.painter().layout_no_wrap(tr(label).to_owned(), glass::semibold(13.0), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, 24.0), Sense::click());
     let ink = if on || resp.hovered() || resp.has_focus() { g.text } else { g.weak };
     ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, ink);

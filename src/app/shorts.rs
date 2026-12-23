@@ -163,7 +163,7 @@ impl App {
                 if let Some(Page::Short(v)) = self.pages.last()
                     && self.feed.items.last().is_some_and(|l| l.id == v.id)
                 {
-                    self.say(format!("More Shorts didn't load. {why}"));
+                    self.say(trf!("More Shorts didn't load. {}", why));
                 }
                 self.feed.error = Some(why);
             }
@@ -473,18 +473,21 @@ impl App {
         let mut action = |icon, tip: &str, label: &str, id: &str| {
             let r = Rect::from_min_size(pos2(column.center().x - 22.0, top), vec2(44.0, 44.0));
             if each > 62.0 {
-                ui.painter().text(pos2(column.center().x, top + 47.0), Align2::CENTER_TOP, label, FontId::proportional(12.0), g.weak);
+                ui.painter().text(pos2(column.center().x, top + 47.0), Align2::CENTER_TOP, tr(label), FontId::proportional(12.0), g.weak);
             }
             top += each;
             g.icon_button(&mut ui.new_child(UiBuilder::new().id_salt(id).max_rect(r)), icon, 44.0, true, tip)
         };
         let liked = self.watches.get(&v.id).and_then(|w| w.as_ref().ok()).and_then(|w| w.liked);
         let (up, down) = (liked == Some(true), liked == Some(false));
-        let votes = self.votes.get(&v.id).filter(|v| v.0 > 0);
-        let [likes, dislikes] = votes.map(|(l, d)| [short(*l), short(*d)]).unwrap_or_default();
+        let [likes, dislikes] = self.votes(&v.id);
         let like = action(if up { icon::LIKE_FILL } else { icon::LIKE }, if up { "Unlike" } else { "Like" }, &likes, "like");
         let dislike = action(if down { icon::DISLIKE_FILL } else { icon::DISLIKE }, "Dislike (count from Return YouTube Dislike)", &dislikes, "dislike");
-        let count = self.panel.count();
+        // The exact count comes with the comments.
+        let count = match self.panel.count() {
+            "" => self.watches.get(&v.id).and_then(|w| w.as_ref().ok()).map_or("", |w| &w.comment_count),
+            n => n,
+        };
         let comments = action(icon::COMMENT, if self.feed.comments { "Hide comments" } else { "Comments" }, if count.is_empty() { "Comments" } else { count }, "comments");
         let share = action(icon::SHARE, "Copy link", "Share", "share");
         if account::CAN_SIGN_IN && (like.clicked() || dislike.clicked()) {
@@ -549,7 +552,7 @@ impl App {
         let ui = &mut child;
         ui.horizontal(|ui| {
             ui.set_min_height(44.0);
-            ui.label(RichText::new("Comments").font(glass::bold(20.0)).color(g.text));
+            ui.label(RichText::new(tr("Comments")).font(glass::bold(20.0)).color(g.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if g.icon_button(ui, icon::CLOSE, 44.0, false, "Close comments").clicked() {
                     self.feed.comments = false;
@@ -570,7 +573,7 @@ impl App {
                         self.watches.remove(&v.id);
                     }
                 }
-                Some(Ok(w)) if w.comments.is_none() => drop(ui.weak("Comments are turned off.")),
+                Some(Ok(w)) if w.comments.is_none() => drop(ui.weak(tr("Comments are turned off."))),
                 Some(Ok(_)) => self.comments_view(ui, v),
             }
         });

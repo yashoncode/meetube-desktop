@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -116,6 +116,10 @@ pub struct Watch {
     /// What the account made of it: liked (or disliked), and subscribed to its channel.
     pub liked: Option<bool>,
     pub subscribed: bool,
+    /// Those who like it; none where the uploader hides them.
+    pub likes: Option<u64>,
+    /// How many comments there are, as YouTube shortens it.
+    pub comment_count: String,
 }
 
 /// Who is signed in.
@@ -139,7 +143,7 @@ pub struct Segment {
 }
 
 /// One rendition of the picture.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct VideoStream {
     pub url: String,
     /// As YouTube names it, "1080p": see [`quality`].
@@ -147,6 +151,8 @@ pub struct VideoStream {
     pub fps: u32,
     /// "avc1", "vp9" or "av01".
     pub codec: String,
+    /// In bytes; 0 when it isn't one file.
+    pub size: u64,
 }
 
 /// One language of the sound.
@@ -155,6 +161,9 @@ pub struct AudioTrack {
     /// The best (Opus, itag 251, else AAC, 140), and the smallest for slow lines.
     pub url: String,
     pub small_url: String,
+    /// The AAC, which goes in an MP4, and its bytes; 0 when there is none.
+    pub aac_url: String,
+    pub aac_size: u64,
     /// "en-US.4", and "English (US) original"; empty when the video has the one track.
     pub id: String,
     pub name: String,
@@ -202,6 +211,14 @@ impl Streams {
         self.videos.iter().filter(|v| v.height == h).max_by_key(|v| rank(v))
     }
 
+    /// The tallest at most `height` that goes in an MP4 (the smallest there is, if none). Of those as
+    /// tall: H.264, which plays everywhere, then the higher frame rate.
+    pub fn keepable(&self, height: u32) -> Option<&VideoStream> {
+        let fits = || self.videos.iter().filter(|v| v.size > 0 && v.codec != "vp9");
+        let h = fits().map(|v| v.height).filter(|&h| h <= height).max().or(fits().next_back().map(|v| v.height))?;
+        fits().filter(|v| v.height == h).max_by_key(|v| (v.codec == "avc1", v.fps))
+    }
+
     /// The heights on offer, tallest first.
     pub fn heights(&self) -> Vec<u32> {
         let mut h: Vec<u32> = self.videos.iter().map(|v| v.height).collect();
@@ -219,6 +236,8 @@ pub struct Yt {
     pub session: Session,
     /// YouTube has answered this session as an account: when it stops, the session is over.
     proven: Arc<AtomicBool>,
+    /// When the browser last renewed the session; held while it does.
+    renewed: Arc<tokio::sync::Mutex<Option<Instant>>>,
 }
 
 /// Sends `req`, once more if it's turned away: YouTube now and then answers 403 to what it accepts a moment later.
@@ -255,7 +274,7 @@ fn cut_off(endpoint: &str, e: &anyhow::Error) -> bool {
 impl Yt {
     pub fn new() -> Self {
         let http = reqwest::Client::builder().gzip(true).connect_timeout(Duration::from_secs(8)).pool_idle_timeout(Duration::from_secs(90)).build().expect("an HTTP client");
-        Self { http, visitor: Default::default(), viewer: Default::default(), session: Session::load(), proven: Default::default() }
+        Self { http, visitor: Default::default(), viewer: Default::default(), session: Session::load(), proven: Default::default(), renewed: Default::default() }
     }
 
     /// Visitor data and a warm connection, before the first click needs them.
@@ -382,8 +401,11 @@ impl Yt {
     }
 
     /// Keeps the session from running out, as an open tab of youtube.com does: Google takes its
-    /// cookies for a while only, unless they are changed for new ones every ten minutes.
+    /// cookies for a while only, unless they are changed for new ones.
     pub async fn keep_session(&self) {
+        if !self.session.signed_in() {
+            crate::session::forget_browser();
+        }
         loop {
             if self.session.signed_in() {
                 match self.renew().await {
@@ -391,14 +413,31 @@ impl Yt {
                     Err(e) => log::warn!("the session couldn't be renewed: {e:#}"),
                 }
             }
-            tokio::time::sleep(Duration::from_secs(600)).await;
+            // The browser is heavier than a request, and one refused in between brings it at once.
+            let kept = crate::session::browser().is_some_and(|b| b.exists());
+            tokio::time::sleep(Duration::from_secs(if kept { 1800 } else { 600 })).await;
         }
     }
 
     /// Whether there were new cookies.
     async fn renew(&self) -> anyhow::Result<bool> {
         const ROTATE: &str = "https://accounts.youtube.com/RotateCookies";
+        let mut last = self.renewed.lock().await;
         let (cookies, _) = self.session.headers().ok_or_else(|| anyhow::anyhow!("signed out"))?;
+        // By the browser that signed in: Google gives only that one new cookies.
+        #[cfg(windows)]
+        if crate::session::browser().is_some_and(|b| b.exists()) {
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+                return Ok(false);
+            }
+            let from = Instant::now();
+            let new = tokio::task::spawn_blocking(crate::signin::renew).await?;
+            *last = Some(Instant::now());
+            let new = new?.ok_or_else(|| anyhow::anyhow!("the browser is signed out"))?;
+            log::info!("the browser renewed the session in {:.1} s", from.elapsed().as_secs_f32());
+            return Ok(self.session.replace(&cookies, &new));
+        }
+        *last = Some(Instant::now());
         // What youtube.com's own page sends the first time.
         let req = self.http.post(ROTATE).header("User-Agent", WEB_UA).header("Origin", "https://accounts.youtube.com").header("Cookie", &cookies).timeout(Duration::from_secs(10)).json(&json!([null, "-0000000000000000000", 1]));
         let r = send(req).await?.error_for_status()?;
@@ -518,7 +557,10 @@ impl Yt {
             _ => {}
         });
         let (liked, subscribed) = opinions(&r);
+        let (likes, comment_count) = counts(&r);
         Ok(Watch {
+            likes,
+            comment_count,
             liked,
             subscribed,
             title: text(&primary["title"]),
@@ -641,7 +683,7 @@ fn hls_streams(master: &str) -> anyhow::Result<Streams> {
                 let name = if id.is_empty() { String::new() } else { get("NAME") };
                 let kind = name.rsplit_once(" - ").map_or("", |n| n.1).to_owned();
                 let loudness = a.get("YT-EXT-ABSOLUTE-LOUDNESS").and_then(|l| l.parse::<f64>().ok()).map_or(0.0, |l| l + 14.0);
-                audio.push((g.to_string(), AudioTrack { url: u.to_string(), small_url: u.to_string(), id, name, default: a.get("DEFAULT") == Some(&"YES") || kind == "original", kind, loudness }));
+                audio.push((g.to_string(), AudioTrack { url: u.to_string(), small_url: u.to_string(), aac_url: String::new(), aac_size: 0, id, name, default: a.get("DEFAULT") == Some(&"YES") || kind == "original", kind, loudness }));
             }
         } else if let Some(a) = line.strip_prefix("#EXT-X-STREAM-INF:").map(attrs) {
             let url = lines.next().unwrap_or_default();
@@ -649,7 +691,7 @@ fn hls_streams(master: &str) -> anyhow::Result<Streams> {
             let codec = a.get("CODECS").and_then(|c| ["avc1", "vp09", "av01"].into_iter().find(|k| c.starts_with(k)));
             if let (Some(height), Some(codec), Some(group)) = (height, codec, a.get("AUDIO")) {
                 let fps = a.get("FRAME-RATE").and_then(|f| f.parse::<f32>().ok()).unwrap_or(30.0).round() as u32;
-                videos.push((VideoStream { url: url.to_owned(), height, fps, codec: codec.replace("vp09", "vp9") }, group.to_string()));
+                videos.push((VideoStream { url: url.to_owned(), height, fps, codec: codec.replace("vp09", "vp9"), size: 0 }, group.to_string()));
             }
         }
     }
@@ -697,14 +739,20 @@ fn audio_tracks(formats: &[Value]) -> Vec<AudioTrack> {
         let url = str_at(&best["url"]);
         let kind = url.split_once("acont%3D").map_or("", |(_, k)| k.split(['%', '&']).next().unwrap_or_default()).to_owned();
         let small_url = pick(&track["id"], &[249, 250, 139]).map_or_else(|| url.clone(), |f| str_at(&f["url"]));
+        let aac = pick(&track["id"], &[140]);
         let mut name = str_at(&track["displayName"]);
         if kind == "dubbed-auto" && !name.contains("auto") {
             name += " (auto-dubbed)";
         }
-        out.push(AudioTrack { url, small_url, id, name, kind, default: track["audioIsDefault"] != false, loudness: best["loudnessDb"].as_f64().unwrap_or(0.0) });
+        out.push(AudioTrack { url, small_url, aac_url: aac.map(|f| str_at(&f["url"])).unwrap_or_default(), aac_size: aac.map_or(0, bytes), id, name, kind, default: track["audioIsDefault"] != false, loudness: best["loudnessDb"].as_f64().unwrap_or(0.0) });
     }
     out.sort_by_key(|a| !a.default);
     out
+}
+
+/// A format's size.
+fn bytes(f: &Value) -> u64 {
+    f["contentLength"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 /// The "p" of a picture: a tall one's is its width, and a wide film's that of the 16:9 it fits in.
@@ -736,7 +784,7 @@ fn streams(r: &Value) -> anyhow::Result<Streams> {
         .filter_map(|f| {
             let mime = f["mimeType"].as_str()?;
             let codec = ["avc1", "vp9", "av01"].into_iter().find(|c| mime.contains(c))?;
-            Some(VideoStream { url: f["url"].as_str()?.to_owned(), height: quality(f["width"].as_u64().unwrap_or(0) as u32, f["height"].as_u64()? as u32), fps: f["fps"].as_u64().unwrap_or(30) as u32, codec: codec.to_owned() })
+            Some(VideoStream { url: f["url"].as_str()?.to_owned(), height: quality(f["width"].as_u64().unwrap_or(0) as u32, f["height"].as_u64()? as u32), fps: f["fps"].as_u64().unwrap_or(30) as u32, codec: codec.to_owned(), size: bytes(f) })
         })
         .collect();
     videos.sort_by_key(|v| std::cmp::Reverse((v.height, v.fps)));    anyhow::ensure!(!videos.is_empty(), "no video streams");
@@ -804,6 +852,21 @@ fn account(r: &Value) -> Option<Account> {
         }
     });
     out
+}
+
+/// Those who like the video of a watch page, and how many comments it has.
+fn counts(r: &Value) -> (Option<u64>, String) {
+    let (mut likes, mut comments) = (None, String::new());
+    walk(r, &mut |k, v| match k {
+        // "like this video along with 26,017 other people", or only "Like".
+        "likeButtonViewModel" if likes.is_none() => {
+            let says = v.pointer("/toggleButtonViewModel/toggleButtonViewModel/defaultButtonViewModel/buttonViewModel/accessibilityText").and_then(Value::as_str);
+            likes = says.and_then(|s| s.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok());
+        }
+        "engagementPanelSectionListRenderer" if v["panelIdentifier"] == "engagement-panel-comments-section" => comments = text(&v["header"]["engagementPanelTitleHeaderRenderer"]["contextualInfo"]),
+        _ => {}
+    });
+    (likes, comments)
 }
 
 /// Whether the account liked (or disliked) the video of a watch page, and follows its channel.
@@ -973,6 +1036,12 @@ mod tests {
         let says = |s: &str, on: bool| opinions(&json!([{"likeButtonViewModel": {"likeStatusEntity": {"likeStatus": s}}}, {"subscribeButtonRenderer": {"subscribed": on}}]));
         assert_eq!([says("LIKE", true), says("DISLIKE", false), says("INDIFFERENT", false)], [(Some(true), true), (Some(false), false), (None, false)]);
         assert_eq!(opinions(&json!({})), (None, false));
+
+        let page = |says: &str| json!({
+            "a": {"likeButtonViewModel": {"likeButtonViewModel": {"toggleButtonViewModel": {"toggleButtonViewModel": {"defaultButtonViewModel": {"buttonViewModel": {"title": "26K", "accessibilityText": says}}}}}}},
+            "engagementPanels": [{"engagementPanelSectionListRenderer": {"panelIdentifier": "engagement-panel-comments-section", "header": {"engagementPanelTitleHeaderRenderer": {"contextualInfo": {"runs": [{"text": "4.6K"}]}}}}}]});
+        assert_eq!(counts(&page("like this video along with 26,017 other people")), (Some(26017), "4.6K".to_owned()));
+        assert_eq!(counts(&page("Like")).0, None);
 
         assert!(nonce().len() == 16 && nonce() != nonce());
     }

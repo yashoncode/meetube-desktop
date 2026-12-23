@@ -13,8 +13,10 @@ use egui::{Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Rect, RichTe
 
 use crate::covers;
 use crate::glass::{self, GAP, Glass, INK, Icon, icon, named, paint_icon};
+use crate::lang::tr;
 use crate::loader;
 use crate::mpv;
+use crate::trf;
 use crate::yt::{self, Kind, Segment, Streams, THUMB_UV, Video, Watch, Yt};
 use crate::update::Update;
 use crate::yt_browse;
@@ -23,6 +25,7 @@ use crate::yt_player::{Board, Chapter};
 mod account;
 mod browse;
 mod customize;
+mod downloads;
 #[cfg(windows)]
 mod embed;
 mod extras;
@@ -68,9 +71,12 @@ enum Page {
     Playlist { id: String, title: String },
     Saved,
     History,
+    /// The videos kept as files.
+    Downloads,
     /// One of the account's lists: its name, and what YouTube calls it.
     Feed(&'static str, &'static str),
-    Settings,
+    /// One of the pages of Settings by its name, or the list of them ("").
+    Settings(&'static str),
 }
 
 enum Msg {
@@ -105,6 +111,8 @@ enum Msg {
     Update(anyhow::Result<Option<Update>>, bool),
     /// A phone asks for something.
     Phone(crate::lounge::Cmd),
+    /// The download of this number is done: how large its file is.
+    Kept(u64, anyhow::Result<u64>),
     /// Its installer, downloaded.
     Installer(anyhow::Result<std::path::PathBuf>),
     /// A like, a subscription or a save about this video got to YouTube, or didn't.
@@ -170,6 +178,8 @@ impl Now {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Settings {
+    /// Empty follows the system.
+    language: String,
     volume: f64,
     muted: bool,
     speed: f64,
@@ -208,7 +218,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, next_delay: 10, sponsorblock: true, captions: false, caption: String::new(), theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false, accent_from_video: true, rail_open: false, mini_corner: 3, card_glow: true, preview: true, search_glow: true, ambient: true, ambient_speed: 1, look: Default::default(), sound: Default::default() }
+        Self { language: String::new(), volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, next_delay: 10, sponsorblock: true, captions: false, caption: String::new(), theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false, accent_from_video: true, rail_open: false, mini_corner: 3, card_glow: true, preview: true, search_glow: true, ambient: true, ambient_speed: 1, look: Default::default(), sound: Default::default() }
     }
 }
 
@@ -309,6 +319,7 @@ pub struct App {
     spare: Option<shorts::Spare>,
     preview: Option<browse::Preview>,
     remote: remote::Remote,
+    downloads: downloads::Downloads,
 }
 
 impl App {
@@ -322,6 +333,7 @@ impl App {
         let history: Vec<Video> = get("history").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let saved: Vec<Video> = get("saved").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let settings: Settings = get("settings").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        crate::lang::speak(&settings.language);
         let recent: Vec<String> = get("recent").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         tokio::spawn({
             let yt = yt.clone();
@@ -394,6 +406,7 @@ impl App {
             spare: None,
             preview: None,
             remote: Default::default(),
+            downloads: downloads::Downloads::new(get("downloads").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()),
             update: None,
             updating: false,
             queue: VecDeque::new(),
@@ -726,6 +739,8 @@ impl App {
                     if matches!(&s, Ok(s) if s.short) {
                         self.history.iter_mut().filter(|h| h.id == id).for_each(|h| h.short = true);
                     }
+                    // Without YouTube, the file kept of it plays.
+                    let s = s.or_else(|e| self.downloads.streams(&id).ok_or(e));
                     self.streams.insert(id, (Instant::now(), s.map_err(|e| format!("{e:#}"))));
                 }
                 Msg::Hls(id, at, s) => {
@@ -739,7 +754,7 @@ impl App {
                         }
                         Err(e) => {
                             if let (Some(_), Some(Ok(p))) = (video, &mut self.player) {
-                                p.error = Some(format!("The video couldn't play, nor its HLS stream ({e:#})"));
+                                p.error = Some(trf!("The video couldn't play, nor its HLS stream ({})", format!("{:#}", e)));
                             }
                         }
                     }
@@ -763,7 +778,10 @@ impl App {
                     }
                 }
                 Msg::Votes(id, v) => {
-                    self.votes.insert(id, v);
+                    // Not known there, or not reached: asked again another time.
+                    if v != (0, 0) {
+                        self.votes.insert(id, v);
+                    }
                 }
                 Msg::Wash(id, wash) => {
                     self.fetching.remove(&format!("a{id}"));
@@ -780,6 +798,7 @@ impl App {
                 Msg::Later(v) => self.later = v,
                 Msg::Update(u, asked) => self.found_update(u, asked),
                 Msg::Phone(c) => self.obey_phone(c),
+                Msg::Kept(key, done) => self.kept(key, done),
                 Msg::Installer(f) => self.install_update(f),
                 Msg::Changed(id, done) => self.changed(&id, done),
                 _ => {}
@@ -928,7 +947,7 @@ impl App {
             && let Some((i, s)) = now.segments.iter().enumerate().find(|(i, s)| pos >= s.start && pos < s.end - 0.5 && !now.skipped.contains(i))
         {
             player.seek(s.end);
-            now.toast = Some((format!("Skipped {}", s.category.replace("selfpromo", "self promotion")), self.ctx.input(|i| i.time)));
+            now.toast = Some((trf!("Skipped {}", tr(&s.category.replace("selfpromo", "self promotion"))), self.ctx.input(|i| i.time)));
             now.skipped.insert(i);
         }
         if player.ended() && matches!(self.pages.last(), Some(Page::Short(_))) {
@@ -1110,6 +1129,7 @@ impl App {
         } else {
             rows.extend([(icon::BOOKMARK, icon::BOOKMARK_FILL, "Watch later", Page::Saved), (icon::HISTORY, icon::HISTORY, "History", Page::History)]);
         }
+        rows.push((icon::DOWNLOAD, icon::DOWNLOAD, "Downloads", Page::Downloads));
         for (off, on, label, target) in rows {
             let here = page == target || (target == Page::Shorts && matches!(page, Page::Short(_)));
             let row = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 44.0));
@@ -1119,13 +1139,13 @@ impl App {
             y += 48.0;
         }
         let settings = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 44.0), rect.max);
-        if rail_item(ui, &g, settings, "Settings", page == Page::Settings, open, |ui, c, ink| {
+        if rail_item(ui, &g, settings, "Settings", matches!(page, Page::Settings(_)), open, |ui, c, ink| {
             paint_icon(ui, icon::SETTINGS, c, 22.0, ink);
             if self.update.is_some() {
                 ui.painter().circle_filled(c + vec2(9.0, -9.0), 4.0, g.accent);
             }
         }).clicked() {
-            self.go(Page::Settings);
+            self.go(Page::Settings(""));
         }
         let channels = self.pinned.clone();
         if channels.is_empty() {
@@ -1153,7 +1173,7 @@ impl App {
                         g.state(ui.painter(), r, 18.0, g.text, &off);
                         paint_icon(ui, icon::PIN, r.center(), 18.0, if off.hovered() { g.text } else { g.weak });
                     }
-                    if off.on_hover_text("Unpin from sidebar").clicked() {
+                    if off.on_hover_text(tr("Unpin from sidebar")).clicked() {
                         self.toggle_pin(v);
                     }
                 }
@@ -1184,15 +1204,15 @@ impl App {
     fn pin_menu(&mut self, resp: &egui::Response, v: &Video) {
         resp.context_menu(|ui| {
             let at = self.pinned.iter().position(|c| c.channel_id == v.channel_id);
-            if ui.button(if at.is_some() { "Unpin from sidebar" } else { "Pin to sidebar" }).clicked() {
+            if ui.button(tr(if at.is_some() { "Unpin from sidebar" } else { "Pin to sidebar" })).clicked() {
                 self.toggle_pin(v);
                 return;
             }
             let Some(at) = at else { return };
-            if at > 0 && ui.button("Move up").clicked() {
+            if at > 0 && ui.button(tr("Move up")).clicked() {
                 self.pinned.swap(at, at - 1);
             }
-            if at + 1 < self.pinned.len() && ui.button("Move down").clicked() {
+            if at + 1 < self.pinned.len() && ui.button(tr("Move down")).clicked() {
                 self.pinned.swap(at, at + 1);
             }
         });
@@ -1208,6 +1228,9 @@ impl App {
         self.hovering(hits.hovered, ui.input(|i| i.time));
         if let Some(v) = hits.save {
             self.toggle_saved(&v);
+        }
+        if let Some(v) = hits.keep {
+            self.keep(&v, self.settings.max_height, 0);
         }
         if let Some((v, next)) = hits.queue {
             if next { self.queue_next(v) } else { self.queue_add(v) }
@@ -1230,7 +1253,7 @@ impl App {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.set_min_height(44.0);
-                    ui.label(RichText::new(if saved { "Watch later" } else { "History" }).font(glass::bold(30.0)));
+                    ui.label(RichText::new(tr(if saved { "Watch later" } else { "History" })).font(glass::bold(30.0)));
                     let list = if saved { &mut self.saved } else { &mut self.history };
                     if list.is_empty() {
                         return;
@@ -1265,7 +1288,7 @@ impl App {
                 let items = if saved { self.saved.as_slice().into() } else { browse::only(&self.history, self.only) };
                 grid(ui, &items, self.saved(), &mut hits);
                 if items.is_empty() {
-                    ui.weak(if saved { "Videos you save show up here from a card's menu or the watch page." } else { ["Videos you watch show up here.", "No videos here yet.", "No Shorts here yet."][self.only] });
+                    ui.weak(tr(if saved { "Videos you save show up here from a card's menu or the watch page." } else { ["Videos you watch show up here.", "No videos here yet.", "No Shorts here yet."][self.only] }));
                 }
                 self.end_space(ui);
             });
@@ -1352,7 +1375,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // mpv starts with the first video looked at, held, or opened.
-        let wants_player = self.hover.is_some() || self.upcoming.is_some() || matches!(self.page(), Page::Watch(_) | Page::Shorts | Page::Short(_) | Page::Settings);
+        let wants_player = self.hover.is_some() || self.upcoming.is_some() || matches!(self.page(), Page::Watch(_) | Page::Shorts | Page::Short(_) | Page::Settings(_));
         if self.player.is_none() && wants_player {
             self.player = Some(mpv::Player::new(&ctx));
             self.apply_audio();
@@ -1451,7 +1474,7 @@ impl eframe::App for App {
             Page::Feed(name, _) => self.list_view(ui, |app, ui, _| {
                 pad(ui, |ui| {
                     ui.add_space(20.0);
-                    ui.heading(*name);
+                    ui.heading(tr(name));
                     ui.add_space(14.0);
                     if *name == "History" {
                         browse::only_track(ui, &mut app.only);
@@ -1464,7 +1487,8 @@ impl eframe::App for App {
             Page::Channel { name, .. } => self.channel_page(ui, name),
             Page::Saved => self.library(ui, true),
             Page::History => self.library(ui, false),
-            Page::Settings => self.settings_page(ui),
+            Page::Downloads => self.downloads_page(ui),
+            Page::Settings(part) => self.settings_page(ui, part),
         });
         if !watching && !matches!(page, Page::Short(_)) {
             backdrop.fade_top(ui.painter(), area);
@@ -1483,7 +1507,7 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        for (key, value) in [("history", serde_json::to_string(&self.history)), ("saved", serde_json::to_string(&self.saved)), ("pinned", serde_json::to_string(&self.pinned)), ("left", serde_json::to_string(&self.left)), ("recent", serde_json::to_string(&self.recent)), ("settings", serde_json::to_string(&self.settings))] {
+        for (key, value) in [("history", serde_json::to_string(&self.history)), ("saved", serde_json::to_string(&self.saved)), ("pinned", serde_json::to_string(&self.pinned)), ("left", serde_json::to_string(&self.left)), ("recent", serde_json::to_string(&self.recent)), ("downloads", serde_json::to_string(&self.downloads.items)), ("settings", serde_json::to_string(&self.settings))] {
             if let Ok(v) = value {
                 storage.set_string(key, v);
             }
@@ -1524,11 +1548,11 @@ fn rail_item(ui: &mut Ui, g: &Glass, rect: Rect, label: &str, on: bool, open: f3
     let ink = if on || resp.hovered() { g.text } else { g.weak };
     mark(ui, pos2(rect.left() + 22.0, rect.center().y), ink);
     if open == 0.0 {
-        return resp.on_hover_text(label);
+        return resp.on_hover_text(tr(label));
     }
     // The names come in from the left, one after another down the rail.
     let t = (open * 1.6 - (rect.top() / 1200.0).min(0.6)).clamp(0.0, 1.0);
-    let mut job = LayoutJob::simple_singleline(label.to_owned(), glass::semibold(14.0), ink);
+    let mut job = LayoutJob::simple_singleline(tr(label).to_owned(), glass::semibold(14.0), ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(RAIL_W - 90.0);
     let galley = ui.painter().layout_job(job);
     let at = pos2(rect.left() + 50.0 - 14.0 * (1.0 - t), rect.center().y - galley.size().y / 2.0);
@@ -1555,6 +1579,8 @@ struct Hits {
     save: Option<Video>,
     /// Into the queue; true: at its front.
     queue: Option<(Video, bool)>,
+    /// Onto the disk.
+    keep: Option<Video>,
     hovered: Option<String>,
     /// The picture of the card under the pointer, and the part of the window it may be in.
     pic: Option<(Rect, Rect)>,
@@ -1630,20 +1656,23 @@ fn card_menu(ui: &mut Ui, v: &Video, saved: &[Video], hits: &mut Hits, resp: &eg
         let list = v.kind == Kind::Playlist;
         let url = format!("https://www.youtube.com/{}={}", if list { "playlist?list" } else { "watch?v" }, v.id);
         if !list {
-            if ui.button("Play next").clicked() {
+            if ui.button(tr("Play next")).clicked() {
                 hits.queue = Some((v.clone(), true));
             }
-            if ui.button("Add to queue").clicked() {
+            if ui.button(tr("Add to queue")).clicked() {
                 hits.queue = Some((v.clone(), false));
             }
         }
-        if !list && ui.button(if saved.iter().any(|s| s.id == v.id) { "Remove from Watch later" } else { "Watch later" }).clicked() {
+        if !list && ui.button(tr(if saved.iter().any(|s| s.id == v.id) { "Remove from Watch later" } else { "Watch later" })).clicked() {
             hits.save = Some(v.clone());
         }
-        if ui.button("Open in browser").clicked() {
+        if !list && v.length != "LIVE" && ui.button(tr("Download")).clicked() {
+            hits.keep = Some(v.clone());
+        }
+        if ui.button(tr("Open in browser")).clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
         }
-        if ui.button("Copy link").clicked() {
+        if ui.button(tr("Copy link")).clicked() {
             ui.ctx().copy_text(url);
         }
     });

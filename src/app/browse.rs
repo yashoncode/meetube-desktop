@@ -15,6 +15,25 @@ const ABOUT: usize = usize::MAX;
 /// Where a page's title starts under the top row.
 const TOP: f32 = 12.0;
 const RECENT_MAX: usize = 8;
+/// The pages of Settings under their headings: icon, name, and what is there.
+type Parts = &'static [(glass::Icon, &'static str, &'static str)];
+const SETTINGS: &[(&str, Parts)] = &[
+    ("Look", &[
+        (icon::PALETTE, "Appearance", "Theme, colour, corners and cards"),
+        (icon::GLOW, "Glow and motion", "Light round the window and the player, and previews"),
+        (icon::SHAPES, "Icon and spinner", "The app's icon, and what turns while something loads"),
+        (icon::LANGUAGE, "Language and text", "Language, font and the size of everything"),
+    ]),
+    ("Videos", &[
+        (icon::PLAY, "Playback", "Quality, captions, sponsors and what plays next"),
+        (icon::MINI, "Player", "Buttons, mini player and seek bar"),
+        (icon::VOLUME, "Sound", "Equalizer, effects and output"),
+    ]),
+    ("More", &[
+        (icon::PHONE, "Phone", "Your phone as the remote"),
+        (icon::INFO, "About", "Version, updates and licence"),
+    ]),
+];
 /// Lists left behind that Back finds as they were, and for how long.
 const KEPT_MAX: usize = 8;
 const KEPT_FRESH: Duration = Duration::from_secs(1800);
@@ -234,7 +253,7 @@ impl App {
         let mic = if cfg!(windows) { 36.0 } else { 0.0 };
         let edit = Rect::from_min_max(pos2(field.left() + 44.0, field.top() + 6.0), pos2(field.right() - 44.0 - mic, field.bottom() - 6.0));
         let under = ui.painter().add(egui::Shape::Noop);
-        let r = ui.put(edit, TextEdit::singleline(&mut self.query).id(id).hint_text("Search").frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(FontId::proportional(15.0)));
+        let r = ui.put(edit, TextEdit::singleline(&mut self.query).id(id).hint_text(tr("Search")).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(FontId::proportional(15.0)));
         self.search_glow.text(ui, under, &r, self.query.is_empty());
         if r.has_focus() {
             ui.painter().rect_stroke(field, 22.0, egui::Stroke::new(1.0, g.weak), egui::StrokeKind::Inside);
@@ -389,7 +408,7 @@ impl App {
             pad(ui, |ui| {
                 let g = Glass::of(ui);
                 let on = app.list.filters.0.iter().filter(|f| **f > 0).count();
-                let label = if on > 0 { format!("Filters · {on}") } else { "Filters".to_owned() };
+                let label = if on > 0 { trf!("Filters · {}", on) } else { tr("Filters").to_owned() };
                 ui.add_space(TOP);
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
                     if g.tonal(ui, Some(icon::FILTER), &label).clicked() {
@@ -566,7 +585,7 @@ impl App {
                     let (r, _) = ui.allocate_exact_size(vec2(field, 36.0), Sense::hover());
                     ui.painter().rect_filled(r, 18.0, g.surf);
                     paint_icon(ui, icon::SEARCH, pos2(r.left() + 20.0, r.center().y), 16.0, g.weak);
-                    let edit = ui.put(Rect::from_min_max(r.min + vec2(36.0, 4.0), r.max - vec2(12.0, 4.0)), TextEdit::singleline(&mut app.list.find).id(Id::unique("find")).hint_text("In this channel").frame(egui::Frame::NONE).align(Align2::LEFT_CENTER));
+                    let edit = ui.put(Rect::from_min_max(r.min + vec2(36.0, 4.0), r.max - vec2(12.0, 4.0)), TextEdit::singleline(&mut app.list.find).id(Id::unique("find")).hint_text(tr("In this channel")).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER));
                     if edit.has_focus() {
                         ui.painter().rect_stroke(r, 18.0, egui::Stroke::new(1.0, g.weak), egui::StrokeKind::Inside);
                     }
@@ -660,105 +679,109 @@ impl App {
         });
     }
 
-    pub(super) fn settings_page(&mut self, ui: &mut Ui) {
+    pub(super) fn language_picker(&mut self, ui: &mut Ui) {
+        let picked = &mut self.settings.language;
+        let was = picked.clone();
+        let name = crate::lang::all().find(|l| l.0 == was).map_or(tr("System"), |l| l.1);
+        let r = egui::ComboBox::from_id_salt("language").selected_text(name).width(196.0).height(420.0).show_ui(ui, |ui| {
+            ui.selectable_value(picked, String::new(), tr("System"));
+            for (code, name) in crate::lang::all() {
+                ui.selectable_value(picked, code.to_owned(), name);
+            }
+        });
+        r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("{}: {name}", tr("Language"))));
+        if *picked != was {
+            crate::lang::speak(picked);
+        }
+    }
+
+    /// The list of Settings' pages, or the one of them called `part`.
+    pub(super) fn settings_page(&mut self, ui: &mut Ui, part: &'static str) {
         let g = Glass::of(ui);
-        egui::ScrollArea::vertical().id_salt("settings").auto_shrink(false).show(ui, |ui| {
+        let was = self.settings.look.clone();
+        egui::ScrollArea::vertical().id_salt(("settings", part)).auto_shrink(false).show(ui, |ui| {
             pad(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(720.0));
-                title(ui, &g, "Settings");
+                title(ui, &g, if part.is_empty() { "Settings" } else { part });
                 ui.add_space(6.0);
-                section(ui, &g, "Appearance", |ui| {
-                    setting(ui, &g, "Theme", "", 230.0, |ui| {
-                        if let Some(t) = g.track(ui, &["Light", "Dark", "System"], [2, 1, 0][self.settings.theme.min(2)]) {
-                            self.settings.theme = [2, 1, 0][t];
-                            self.apply_theme();
+                match part {
+                    "Appearance" => self.appearance_settings(ui, &g),
+                    "Glow and motion" => self.glow_settings(ui, &g),
+                    "Icon and spinner" => self.icon_settings(ui, &g),
+                    "Language and text" => self.text_settings(ui, &g),
+                    "Playback" => self.playback_settings(ui, &g),
+                    "Player" => self.player_settings(ui, &g),
+                    "Sound" => self.sound_settings(ui),
+                    "Phone" => self.phone_settings(ui, &g),
+                    "About" => self.about(ui, &g),
+                    _ => {
+                        for (name, parts) in SETTINGS {
+                            section(ui, &g, name, |ui| {
+                                for &(icon, part, sub) in *parts {
+                                    if settings_row(ui, &g, icon, part, sub, part == "About" && self.update.is_some()) {
+                                        self.open(Page::Settings(part));
+                                    }
+                                }
+                            });
                         }
-                    });
-                    setting(ui, &g, "Colour", "Follows the video playing, or stays the one picked here", 230.0, |ui| {
-                        if let Some(i) = g.track(ui, &["From the video", "Picked"], usize::from(!self.settings.accent_from_video)) {
-                            self.settings.accent_from_video = i == 0;
-                            self.apply_theme();
-                        }
-                    });
-                    if let Some(rgb) = customize::swatches(ui, &g, Some(self.settings.accent)) {
-                        self.settings.accent = rgb;
-                        self.settings.accent_from_video = false;
-                        self.apply_theme();
                     }
-                });
-                section(ui, &g, "Glow", |ui| {
-                    setting(ui, &g, "Glow from cards", "The window takes the colours of the video under the pointer", 60.0, |ui| {
-                        g.switch(ui, &mut self.settings.card_glow, "Glow from cards");
-                    });
-                    setting(ui, &g, "Preview on hover", "A video plays in its card, without sound, while the pointer rests on it", 60.0, |ui| {
-                        g.switch(ui, &mut self.settings.preview, "Preview on hover");
-                    });
-                    setting(ui, &g, "Search glow", "The window's edges and the letters light up while you search", 60.0, |ui| {
-                        g.switch(ui, &mut self.settings.search_glow, "Search glow");
-                    });
-                    setting(ui, &g, "Ambient mode", "The colours of the video spread round the player", 60.0, |ui| {
-                        g.switch(ui, &mut self.settings.ambient, "Ambient mode");
-                    });
-                    if self.settings.ambient {
-                        setting(ui, &g, "Glow speed", "How closely it follows the video", 330.0, |ui| {
-                            if let Some(i) = g.track(ui, &super::AMBIENT.map(|(n, _)| n), self.settings.ambient_speed) {
-                                self.settings.ambient_speed = i;
-                            }
-                        });
-                    }
-                });
-                self.look_settings(ui);
-                section(ui, &g, "Playback", |ui| {
-                    setting(ui, &g, "Preferred quality", "Every video plays in this, or the nearest below it that the video has", 130.0, |ui| {
-                        let was = self.settings.max_height;
-                        egui::ComboBox::from_id_salt("pref-quality").selected_text(format!("{}p", self.settings.max_height)).width(96.0).show_ui(ui, |ui| {
-                            for h in [2160, 1440, 1080, 720, 480, 360] {
-                                ui.selectable_value(&mut self.settings.max_height, h, format!("{h}p"));
-                            }
-                        });
-                        if self.settings.max_height != was && let Some(n) = &mut self.now {
-                            n.picked = None;
-                            self.replay();
-                        }
-                    });
-                    setting(ui, &g, "Autoplay", "The next video plays when one ends", 48.0, |ui| {
-                        g.switch(ui, &mut self.settings.autoplay, "Autoplay");
-                    });
-                    setting(ui, &g, "Countdown to the next video", "Time to stay on the one that ended", 320.0, |ui| {
-                        let delays = player::upnext::DELAYS;
-                        let at = delays.iter().position(|d| *d == self.settings.next_delay).unwrap_or(delays.len());
-                        if let Some(i) = g.track(ui, &["Off", "5 s", "10 s", "15 s", "20 s"], at) {
-                            self.settings.next_delay = delays[i];
-                        }
-                    });
-                    setting(ui, &g, "Captions", "On for every video that has them", 48.0, |ui| {
-                        g.switch(ui, &mut self.settings.captions, "Captions");
-                    });
-                    setting(ui, &g, "Skip sponsors", "Sponsors, self promotion and subscribe reminders, with SponsorBlock (sponsor.ajay.app)", 48.0, |ui| {
-                        g.switch(ui, &mut self.settings.sponsorblock, "Skip sponsors");
-                    });
-                });
-                section(ui, &g, "Sound", |ui| self.sound_settings(ui));
-                let hw = self.player.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.get_string("hwdec-current")).filter(|s| !s.is_empty() && s != "no");
-                section(ui, &g, "Phone", |ui| self.phone_settings(ui, &g));
-                section(ui, &g, "About", |ui| {
-                    ui.label(RichText::new(format!("MeeTube Desktop {}", env!("CARGO_PKG_VERSION"))).font(glass::semibold(15.0)).color(g.text));
-                    self.update_button(ui, &g);
-                    let player = match (&self.player, hw) {
-                        (Some(Ok(_)), Some(hw)) => format!("Player: libmpv, decoding on the GPU ({hw})"),
-                        (Some(Ok(_)), None) => "Player: libmpv".to_owned(),
-                        (Some(Err(e)), _) => format!("Player: {e}"),
-                        (None, _) => "Player: starts with the first video".to_owned(),
-                    };
-                    ui.label(RichText::new(player).color(g.weak));
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Created by Yashwanth").color(g.text));
-                    ui.hyperlink_to("github.com/yashoncode/meetube-desktop", env!("CARGO_PKG_REPOSITORY"));
-                    ui.label(RichText::new("Free software under the GNU General Public License, version 3").color(g.weak));
-                });
+                }
                 self.end_space(ui);
             });
         });
+        self.look_changed(ui, &was);
+    }
+
+    fn playback_settings(&mut self, ui: &mut Ui, g: &Glass) {
+        section(ui, g, "Playback", |ui| {
+            setting(ui, g, "Preferred quality", "Every video plays in this, or the nearest below it that the video has", 130.0, |ui| {
+                let was = self.settings.max_height;
+                egui::ComboBox::from_id_salt("pref-quality").selected_text(format!("{}p", self.settings.max_height)).width(96.0).show_ui(ui, |ui| {
+                    for h in [2160, 1440, 1080, 720, 480, 360] {
+                        ui.selectable_value(&mut self.settings.max_height, h, format!("{h}p"));
+                    }
+                });
+                if self.settings.max_height != was && let Some(n) = &mut self.now {
+                    n.picked = None;
+                    self.replay();
+                }
+            });
+            setting(ui, g, "Captions", "On for every video that has them", 48.0, |ui| {
+                g.switch(ui, &mut self.settings.captions, "Captions");
+            });
+            setting(ui, g, "Skip sponsors", "Sponsors, self promotion and subscribe reminders, with SponsorBlock (sponsor.ajay.app)", 48.0, |ui| {
+                g.switch(ui, &mut self.settings.sponsorblock, "Skip sponsors");
+            });
+        });
+        section(ui, g, "When a video ends", |ui| {
+            setting(ui, g, "Autoplay", "The next video plays when one ends", 48.0, |ui| {
+                g.switch(ui, &mut self.settings.autoplay, "Autoplay");
+            });
+            setting(ui, g, "Countdown to the next video", "Time to stay on the one that ended", 320.0, |ui| {
+                let delays = player::upnext::DELAYS;
+                let at = delays.iter().position(|d| *d == self.settings.next_delay).unwrap_or(delays.len());
+                if let Some(i) = g.track(ui, &["Off", "5 s", "10 s", "15 s", "20 s"], at) {
+                    self.settings.next_delay = delays[i];
+                }
+            });
+        });
+    }
+
+    fn about(&mut self, ui: &mut Ui, g: &Glass) {
+        let hw = self.player.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.get_string("hwdec-current")).filter(|s| !s.is_empty() && s != "no");
+        ui.label(RichText::new(format!("MeeTube Desktop {}", env!("CARGO_PKG_VERSION"))).font(glass::semibold(15.0)).color(g.text));
+        self.update_button(ui, g);
+        let player = match (&self.player, hw) {
+            (Some(Ok(_)), Some(hw)) => trf!("Player: libmpv, decoding on the GPU ({})", hw),
+            (Some(Ok(_)), None) => "Player: libmpv".to_owned(),
+            (Some(Err(e)), _) => trf!("Player: {}", e),
+            (None, _) => "Player: starts with the first video".to_owned(),
+        };
+        ui.label(RichText::new(tr(&player)).color(g.weak));
+        ui.add_space(6.0);
+        ui.label(RichText::new(tr("Created by Yashwanth")).color(g.text));
+        ui.hyperlink_to("github.com/yashoncode/meetube-desktop", env!("CARGO_PKG_REPOSITORY"));
+        ui.label(RichText::new(tr("Free software under the GNU General Public License, version 3")).color(g.weak));
     }
 }
 
@@ -784,12 +807,12 @@ pub(super) fn plain(v: &Video) -> Video {
 /// The page's name, large.
 pub(super) fn title(ui: &mut Ui, g: &Glass, text: &str) {
     ui.add_space(TOP);
-    ui.add(egui::Label::new(RichText::new(text).font(glass::bold(30.0)).color(g.text)).truncate());
+    ui.add(egui::Label::new(RichText::new(tr(text)).font(glass::bold(30.0)).color(g.text)).truncate());
     ui.add_space(14.0);
 }
 
 fn heading(ui: &mut Ui, g: &Glass, text: &str) {
-    ui.label(RichText::new(text).font(glass::bold(20.0)).color(g.text));
+    ui.label(RichText::new(tr(text)).font(glass::bold(20.0)).color(g.text));
     ui.add_space(8.0);
 }
 
@@ -810,11 +833,11 @@ fn words(ui: &mut Ui, g: &Glass, options: &[&str], picked: usize) -> Option<usiz
         ui.spacing_mut().item_spacing.x = 22.0;
         for (i, o) in options.iter().enumerate() {
             let on = i == picked;
-            let galley = ui.painter().layout_no_wrap((*o).to_owned(), glass::semibold(14.0), Color32::PLACEHOLDER);
+            let galley = ui.painter().layout_no_wrap(tr(o).to_owned(), glass::semibold(14.0), Color32::PLACEHOLDER);
             let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x, 30.0), Sense::click());
             g.state(ui.painter(), r.expand2(vec2(9.0, 0.0)), 15.0, g.text, &resp);
             ui.painter().galley(pos2(r.left(), r.center().y - galley.size().y / 2.0), galley, if on || resp.hovered() { g.text } else { g.weak });
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *o));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, tr(o)));
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
                 out = Some(i);
             }
@@ -842,7 +865,7 @@ fn strip(ui: &mut Ui, g: &Glass, id: impl std::hash::Hash + std::fmt::Debug, nam
     let end = (n as f32 * (w + CARD_GAP) - CARD_GAP - full).max(0.0);
     let (bar, _) = ui.allocate_exact_size(vec2(full, 32.0), Sense::hover());
     let room = bar.width() - if end > 1.0 { 90.0 } else { 0.0 };
-    let mut job = LayoutJob::simple_singleline(name.to_owned(), glass::bold(20.0), g.text);
+    let mut job = LayoutJob::simple_singleline(tr(name).to_owned(), glass::bold(20.0), g.text);
     job.wrap = egui::text::TextWrapping::truncate_at_width(room - 24.0);
     let galley = ui.painter().layout_job(job);
     let label = Rect::from_min_size(pos2(bar.left(), bar.center().y - galley.size().y / 2.0), galley.size());
@@ -1095,8 +1118,8 @@ fn head_bones(ui: &mut Ui, g: &Glass, pic: Vec2, radius: f32, name: &str) {
 pub(super) fn notice(ui: &mut Ui, g: &Glass, title: &str, text: &str, button: Option<&str>) -> bool {
     ui.vertical_centered(|ui| {
         ui.add_space(72.0);
-        ui.label(RichText::new(title).font(glass::bold(20.0)).color(g.text));
-        ui.label(RichText::new(text).color(g.weak));
+        ui.label(RichText::new(tr(title)).font(glass::bold(20.0)).color(g.text));
+        ui.label(RichText::new(tr(text)).color(g.weak));
         ui.add_space(8.0);
         let clicked = button.is_some_and(|b| g.tonal(ui, None, b).clicked());
         ui.add_space(40.0);
@@ -1137,13 +1160,35 @@ pub(super) fn section(ui: &mut Ui, g: &Glass, title: &str, add: impl FnOnce(&mut
     ui.add_space(32.0);
 }
 
+/// A row that opens a page of Settings, with a `dot` when there is something new. Whether it was clicked.
+fn settings_row(ui: &mut Ui, g: &Glass, icon: glass::Icon, name: &str, sub: &str, dot: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+    let resp = named(resp, name).on_hover_cursor(CursorIcon::PointingHand);
+    let row = r.expand2(vec2(12.0, 0.0));
+    quiet_hover(ui, g, row, 16.0, &resp);
+    let c = pos2(r.left() + 20.0, r.center().y);
+    ui.painter().circle_filled(c, 20.0, g.hov);
+    paint_icon(ui, icon, c, 20.0, g.text);
+    if dot {
+        ui.painter().circle_filled(c + vec2(14.0, -14.0), 4.0, g.accent);
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = r.width() - 96.0;
+    job.append(tr(name), 0.0, egui::TextFormat::simple(glass::semibold(15.0), g.text));
+    job.append(&format!("\n{}", tr(sub)), 0.0, egui::TextFormat::simple(FontId::proportional(13.0), g.weak));
+    let text = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(r.left() + 56.0, r.center().y - text.size().y / 2.0), text, g.text);
+    paint_icon(ui, icon::FORWARD, pos2(r.right() - 10.0, r.center().y), 16.0, g.weak);
+    resp.clicked()
+}
+
 /// A row of Settings: its name, what it does, and `add`'s control (`w` wide) at the right.
 pub(super) fn setting(ui: &mut Ui, g: &Glass, title: &str, sub: &str, w: f32, add: impl FnOnce(&mut Ui)) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = (ui.available_width() - w - 16.0).max(80.0);
-    job.append(title, 0.0, egui::TextFormat::simple(glass::semibold(15.0), g.text));
+    job.append(tr(title), 0.0, egui::TextFormat::simple(glass::semibold(15.0), g.text));
     if !sub.is_empty() {
-        job.append(&format!("\n{sub}"), 0.0, egui::TextFormat::simple(FontId::proportional(13.0), g.weak));
+        job.append(&format!("\n{}", tr(sub)), 0.0, egui::TextFormat::simple(FontId::proportional(13.0), g.weak));
     }
     let text = ui.painter().layout_job(job);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y.max(46.0)), Sense::hover());

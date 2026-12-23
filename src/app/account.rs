@@ -106,6 +106,14 @@ impl App {
         }
     }
 
+    /// What stands at the video's Like and Dislike: how many there are, or their names where that
+    /// isn't known. YouTube counts the likes, unless the uploader hides them.
+    pub(super) fn votes(&self, id: &str) -> [String; 2] {
+        let theirs = self.votes.get(id).filter(|v| v.0 > 0);
+        let likes = self.watches.get(id).and_then(|w| w.as_ref().ok()).and_then(|w| w.likes).or(theirs.map(|v| v.0));
+        [likes.map_or_else(|| tr("Like").to_owned(), short), theirs.map_or_else(|| tr("Dislike").to_owned(), |v| short(v.1))]
+    }
+
     /// Likes the video on the watch page (`up`) or dislikes it; again, neither.
     pub(super) fn rate(&mut self, id: &str, up: bool) {
         if !self.signed_in() {
@@ -140,7 +148,7 @@ impl App {
 
     pub(super) fn changed(&mut self, video: &str, done: anyhow::Result<()>) {
         if let Err(e) = done {
-            self.say(format!("That didn't reach YouTube: {e:#}"));
+            self.say(trf!("That didn't reach YouTube: {}", format!("{:#}", e)));
             self.watches.remove(video);
             if self.signed_in() {
                 self.load_account();
@@ -189,10 +197,10 @@ impl App {
                 }
                 ui.separator();
             }
-            if ui.button("Manage on youtube.com").clicked() {
+            if ui.button(tr("Manage on youtube.com")).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.youtube.com/account"));
             }
-            out = ui.button("Sign out").clicked();
+            out = ui.button(tr("Sign out")).clicked();
         });
         if out {
             self.sign_out();
@@ -215,12 +223,12 @@ impl App {
         self.updating = false;
         match found {
             Ok(Some(u)) => {
-                self.say(format!("MeeTube {} is out. Update in Settings.", u.version));
+                self.say(trf!("MeeTube {} is out. Update in Settings.", u.version));
                 self.update = Some(u);
             }
             Ok(None) if asked => self.say("This is the newest version."),
             Ok(None) => {}
-            Err(e) if asked => self.say(format!("Couldn't look for updates: {e:#}")),
+            Err(e) if asked => self.say(trf!("Couldn't look for updates: {}", format!("{:#}", e))),
             Err(e) => log::warn!("updates: {e:#}"),
         }
     }
@@ -231,7 +239,7 @@ impl App {
             Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
                 self.updating = false;
-                self.say(format!("The update didn't work: {e:#}"));
+                self.say(trf!("The update didn't work: {}", format!("{:#}", e)));
             }
         }
     }
@@ -239,9 +247,9 @@ impl App {
     /// The version in Settings: looks for a newer one, or gets it.
     pub(super) fn update_button(&mut self, ui: &mut Ui, g: &Glass) {
         ui.add_enabled_ui(!self.updating, |ui| match &self.update {
-            Some(u) if self.updating => drop(g.tonal(ui, None, &format!("Downloading {}…", u.version))),
+            Some(u) if self.updating => drop(g.tonal(ui, None, &trf!("Downloading {}…", u.version))),
             Some(u) => {
-                if g.main(ui, &format!("Update to {}", u.version)).clicked() {
+                if g.main(ui, &trf!("Update to {}", u.version)).clicked() {
                     if !u.installs() {
                         return ui.ctx().open_url(egui::OpenUrl::new_tab(crate::update::PAGE));
                     }
@@ -269,7 +277,7 @@ impl App {
         ctx.request_repaint_after(Duration::from_secs_f64(left));
         egui::Area::new(egui::Id::unique("notice")).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0)).interactable(false).show(ctx, |ui| {
             let g = Glass::of(ui);
-            let text = ui.painter().layout(text.clone(), glass::semibold(14.0), g.base, 480.0);
+            let text = ui.painter().layout(tr(text).to_owned(), glass::semibold(14.0), g.base, 480.0);
             let (rect, _) = ui.allocate_exact_size(text.size() + vec2(36.0, 22.0), Sense::hover());
             ui.painter().rect_filled(rect, 20.0, g.text);
             ui.painter().galley(rect.min + vec2(18.0, 11.0), text, g.base);

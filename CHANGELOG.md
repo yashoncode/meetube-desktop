@@ -8,7 +8,24 @@ Every MeeTube Desktop release, newest first.
 
 | Version | Released | Highlights |
 | :-- | :-- | :-- |
+| [**0.1.6** Beta](#016-beta) | Not yet | Downloads, 17 more languages |
 | [**0.1.5** Beta](#015-beta) | 2026-12-23 | Hello, desktop |
+
+## 0.1.6 Beta
+
+> **Downloads**<br>
+> 📅 not released yet
+
+### ✨ Highlights
+
+- **Downloads:** keep a video as an MP4 in the quality you pick, up to 8K, or only its sound as M4A or MP3 (64 to 320 kbps). The new Downloads page plays them without internet.
+- **17 more languages:** MeeTube follows your computer's language, or pick one in Settings, Language and text.
+- **Settings in pages:** Appearance, Playback, Sound and the rest each have a page of their own, and scrolling them is smoother.
+
+### 🐛 Fixes
+
+- **Likes and comments:** their counts now come from YouTube, so they no longer go missing on some videos and Shorts. Where the uploader hides the likes, the button says Like.
+- **Staying signed in:** on Windows, MeeTube now renews your sign-in while it runs. It used to end after about an hour. Sign in once more after this update.
 
 ## 0.1.5 Beta
 

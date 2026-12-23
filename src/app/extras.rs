@@ -64,7 +64,7 @@ pub(super) fn paint_flash(flash: &Option<Flash>, ui: &mut Ui, pic: Option<(egui:
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
     child.set_opacity(((0.8 - age) / 0.25).min(1.0));
     let p = child.painter();
-    let galley = p.layout_no_wrap(text.clone(), glass::semibold(18.0), Color32::WHITE);
+    let galley = p.layout_no_wrap(tr(text).to_owned(), glass::semibold(18.0), Color32::WHITE);
     let ink = if icon.is_some() { 32.0 } else { 0.0 };
     let r = Rect::from_center_size(rect.center(), vec2(galley.size().x + ink + 40.0, 48.0));
     glass::frost(p, pic, r, 24.0);
@@ -152,12 +152,12 @@ impl App {
         if self.keys_open {
             let r = egui::Modal::new(egui::Id::unique("keys")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(24)).show(ctx, |ui| {
                 ui.spacing_mut().interact_size.y = 0.0;
-                ui.label(RichText::new("Keys").font(glass::bold(18.0)));
+                ui.label(RichText::new(tr("Keys")).font(glass::bold(18.0)));
                 ui.add_space(8.0);
                 egui::Grid::new("keys").num_columns(2).spacing([28.0, 6.0]).show(ui, |ui| {
                     for (key, does) in KEYS {
-                        ui.label(RichText::new(key).font(glass::semibold(14.0)));
-                        ui.weak(does);
+                        ui.label(RichText::new(tr(key)).font(glass::semibold(14.0)));
+                        ui.weak(tr(does));
                         ui.end_row();
                     }
                 });
@@ -177,19 +177,19 @@ impl App {
         };
         let mut copied = None;
         let open = Popup::context_menu(resp).show(|ui| {
-            if ui.selectable_label(looped, "Loop").clicked()
+            if ui.selectable_label(looped, tr("Loop")).clicked()
                 && let Some(Ok(p)) = &self.player
             {
                 p.set_loop(!looped);
             }
             let url = format!("https://youtu.be/{id}");
-            if ui.button("Copy link").clicked() {
+            if ui.button(tr("Copy link")).clicked() {
                 copied = Some(url.clone());
             }
-            if ui.button("Copy link at current time").clicked() {
+            if ui.button(tr("Copy link at current time")).clicked() {
                 copied = Some(format!("{url}?t={at}"));
             }
-            if ui.selectable_label(self.stats, "Stats for nerds").clicked() {
+            if ui.selectable_label(self.stats, tr("Stats for nerds")).clicked() {
                 self.stats = !self.stats;
             }
         });
@@ -213,7 +213,7 @@ impl App {
             ("Shown at", format!("{:.0}×{:.0}", rect.width() * ppp, rect.height() * ppp)),
             ("Codecs", format!("{} / {}", get("video-format"), get("audio-codec-name"))),
             ("Decoder", if matches!(hw.as_str(), "no" | "–") { "CPU".into() } else { format!("GPU ({hw})") }),
-            ("Dropped frames", format!("{} shown late, {} not decoded", get("frame-drop-count"), get("decoder-frame-drop-count"))),
+            ("Dropped frames", trf!("{} shown late, {} not decoded", get("frame-drop-count"), get("decoder-frame-drop-count"))),
             ("Cache", format!("{} s", num("demuxer-cache-duration"))),
         ];
         let font = FontId::proportional(12.5);
@@ -221,7 +221,7 @@ impl App {
         let mut names = LayoutJob::default();
         for (i, (k, v)) in lines.into_iter().enumerate() {
             let nl = if i > 0 { "\n" } else { "" };
-            names.append(&format!("{nl}{k}"), 0.0, egui::TextFormat::simple(font.clone(), Color32::from_gray(190)));
+            names.append(&format!("{nl}{}", tr(k)), 0.0, egui::TextFormat::simple(font.clone(), Color32::from_gray(190)));
             text.append(&format!("{nl}{v}"), 0.0, egui::TextFormat::simple(font.clone(), Color32::WHITE));
         }
         let (names, text) = (ui.painter().layout_job(names), ui.painter().layout_job(text));

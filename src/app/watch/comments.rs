@@ -60,10 +60,10 @@ impl Got {
             return Some(said.clone());
         }
         if let Got::Form(_, Err(e)) | Got::Reported(Err(e)) = self {
-            return Some(format!("The comment couldn't be reported: {e:#}"));
+            return Some(trf!("The comment couldn't be reported: {}", format!("{:#}", e)));
         }
         let (Got::Rated(Rated { done: Err(e), .. }) | Got::Written(Written { done: Err(e), .. })) = self else { return None };
-        Some(format!("That didn't reach YouTube: {e:#}"))
+        Some(trf!("That didn't reach YouTube: {}", format!("{:#}", e)))
     }
 }
 
@@ -168,7 +168,7 @@ impl App {
         let (mut send, mut close) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("report")).frame(egui::Frame::popup(ui.style()).inner_margin(24)).show(ui.ctx(), |ui| {
             ui.set_width(380.0);
-            ui.label(RichText::new("Report comment").font(glass::bold(18.0)));
+            ui.label(RichText::new(tr("Report comment")).font(glass::bold(18.0)));
             ui.add_space(8.0);
             let Some(f) = &r.form else {
                 ui.vertical_centered(|ui| crate::loader::show(ui, 40.0));
@@ -282,10 +282,10 @@ impl App {
                     None => {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), PICTURE), Sense::click());
                         let ink = if resp.hovered() || resp.has_focus() { g.text } else { g.weak };
-                        ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, "Add a comment…", FontId::proportional(14.0), ink);
+                        ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, tr("Add a comment…"), FontId::proportional(14.0), ink);
                         ui.painter().hline(rect.x_range(), rect.bottom() - 2.0, egui::Stroke::new(1.0, if ink == g.text { g.text } else { g.hov }));
                         let resp = named(resp, "Add a comment").on_hover_cursor(CursorIcon::Text);
-                        if if signed_in { resp } else { resp.on_hover_text("Sign in to comment") }.clicked() {
+                        if if signed_in { resp } else { resp.on_hover_text(tr("Sign in to comment")) }.clicked() {
                             acts.push(Act::Write(NEW.to_owned(), String::new()));
                         }
                     }
@@ -313,7 +313,7 @@ impl App {
         let t = &p.comments;
         let (more, mut pages) = (t.cont.is_some() && !t.loading, p.wide.pages);
         if none && filtering && !t.loading && (!more || pages == 0) {
-            ui.weak(if more { "None among the comments loaded so far." } else { "No comments like that." });
+            ui.weak(tr(if more { "None among the comments loaded so far." } else { "No comments like that." }));
             ui.add_space(8.0);
         }
         if let Some(e) = &t.error {
@@ -331,7 +331,7 @@ impl App {
                 pages = if filtering { PAGES } else { 1 };
             }
         } else if t.items.is_empty() && !p.sorts.iter().all(Option::is_none) {
-            ui.weak("No comments yet.");
+            ui.weak(tr("No comments yet."));
         }
         (self.panel.wide.pages, self.panel.wide.drafts) = (pages, drafts);
         if let Some(newest) = sort {
@@ -347,7 +347,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_min_height(36.0);
             ui.spacing_mut().item_spacing.x = 16.0;
-            ui.label(RichText::new(format!("{} Comments", p.count).trim_start()).font(glass::bold(20.0)).color(g.text));
+            ui.label(RichText::new(trf!("{} Comments", p.count).trim_start()).font(glass::bold(20.0)).color(g.text));
             if p.sorts[1].is_some() {
                 let resp = word(ui, g, Some((icon::SORT, true)), "Sort by");
                 egui::Popup::menu(&resp).width(340.0).show(|ui| {
@@ -359,9 +359,9 @@ impl App {
                             ui.painter().rect_filled(rect, 8.0, g.hov);
                         }
                         g.state(ui.painter(), rect, 8.0, g.text, &resp);
-                        ui.painter().text(rect.min + vec2(14.0, 11.0), Align2::LEFT_TOP, name, glass::semibold(14.0), g.text);
-                        ui.painter().text(rect.min + vec2(14.0, 32.0), Align2::LEFT_TOP, what, FontId::proportional(12.5), g.weak);
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+                        ui.painter().text(rect.min + vec2(14.0, 11.0), Align2::LEFT_TOP, tr(name), glass::semibold(14.0), g.text);
+                        ui.painter().text(rect.min + vec2(14.0, 32.0), Align2::LEFT_TOP, tr(what), FontId::proportional(12.5), g.weak);
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, tr(name)));
                         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             ui.close();
                             sort = (!on).then_some(newest);
@@ -375,7 +375,7 @@ impl App {
             ui.painter().rect_filled(field, 18.0, g.surf);
             paint_icon(ui, icon::SEARCH, pos2(field.left() + 18.0, field.center().y), 16.0, g.weak);
             let edit = Rect::from_min_max(pos2(field.left() + 34.0, field.top() + 4.0), field.max - vec2(12.0, 4.0));
-            ui.put(edit, egui::TextEdit::singleline(&mut p.wide.find).hint_text("Search comments").frame(egui::Frame::NONE).align(Align2::LEFT_CENTER));
+            ui.put(edit, egui::TextEdit::singleline(&mut p.wide.find).hint_text(tr("Search comments")).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER));
         });
         sort
     }
@@ -383,7 +383,7 @@ impl App {
 
 /// A word to press on a pill that shows under the pointer, with an icon before it (true) or after.
 fn word(ui: &mut Ui, g: &Glass, with: Option<(Icon, bool)>, label: &str) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), glass::semibold(14.0), g.text);
+    let galley = ui.painter().layout_no_wrap(tr(label).to_owned(), glass::semibold(14.0), g.text);
     let extra = if with.is_some() { 28.0 } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + extra + 24.0, 36.0), Sense::click());
     g.state(ui.painter(), rect, 18.0, g.text, &resp);
@@ -406,7 +406,7 @@ fn outdent<R>(ui: &mut Ui, by: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 fn write_box(ui: &mut Ui, of: &str, text: &mut String, send: &str, acts: &mut Vec<Act>) {
     let g = Glass::of(ui);
     ui.spacing_mut().item_spacing.y = 8.0;
-    let edit = egui::TextEdit::multiline(text).id(draft_id(of)).desired_rows(1).desired_width(f32::INFINITY).hint_text(if of == NEW { "Add a comment…" } else { "Add a reply…" }).frame(egui::Frame::NONE).margin(vec2(0.0, 11.0));
+    let edit = egui::TextEdit::multiline(text).id(draft_id(of)).desired_rows(1).desired_width(f32::INFINITY).hint_text(tr(if of == NEW { "Add a comment…" } else { "Add a reply…" })).frame(egui::Frame::NONE).margin(vec2(0.0, 11.0));
     let r = ui.add(edit).rect;
     ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.5, g.text));
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
@@ -519,17 +519,17 @@ impl Rows<'_> {
         let lit = ui.rect_contains_pointer(row) || more.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
         paint_icon(ui, icon::MORE, rect.center(), 20.0, if lit { g.text } else { g.weak });
         egui::Popup::menu(&more).show(|ui| {
-            if !c.channel_id.is_empty() && ui.button("Open channel").clicked() {
+            if !c.channel_id.is_empty() && ui.button(tr("Open channel")).clicked() {
                 self.acts.push(Act::Go(Go::Channel { id: c.channel_id.clone(), name: c.author.trim_start_matches('@').to_owned() }));
             }
-            if ui.button("Copy text").clicked() {
+            if ui.button(tr("Copy text")).clicked() {
                 ui.ctx().copy_text(c.text.text.clone());
             }
-            if ui.button("Copy link").clicked() {
+            if ui.button(tr("Copy link")).clicked() {
                 ui.ctx().copy_text(format!("https://www.youtube.com/watch?v={}&lc={}", self.video, c.id));
             }
             // Signed in, it is only there where YouTube takes a report: not on one's own.
-            if account::CAN_SIGN_IN && (!self.signed_in || c.report.is_some()) && ui.button("Report").clicked() {
+            if account::CAN_SIGN_IN && (!self.signed_in || c.report.is_some()) && ui.button(tr("Report")).clicked() {
                 self.acts.push(Act::Report(c.id.clone()));
             }
         });
@@ -542,7 +542,7 @@ impl Rows<'_> {
             return;
         }
         let open = self.panel.replies_open.contains(&c.id);
-        let label = if c.reply_count == "1" { "1 reply".to_owned() } else { format!("{} replies", c.reply_count).trim_start().to_owned() };
+        let label = if c.reply_count == "1" { tr("1 reply").to_owned() } else { trf!("{} replies", c.reply_count).trim_start().to_owned() };
         let r = outdent(ui, 12.0, |ui| word(ui, g, Some((if open { icon::UP } else { icon::DOWN }, false)), &label));
         if r.clicked() {
             self.acts.push(Act::Replies(c.id.clone()));

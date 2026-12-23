@@ -87,8 +87,10 @@ The app offers each new version, betas too. They are also on the releases page a
 | Phone | Link MeeTube or YouTube on your phone with a code, send videos here and control them from there |
 | Sound | Equalizer, headphone correction, volume boost, stable volume, spatial sound, balance, pitch, audio tracks, audio only, output device |
 | Glow | The window takes the colours of the video under the pointer, and of the one playing |
+| Downloads | Keep a video as an MP4 in the quality you pick, up to 8K, or only its sound as M4A or MP3 (64 to 320 kbps); it plays from the Downloads page without internet |
 | Look | Light, dark, pure black or the system's theme; any accent, loading spinner, window icon, font, corners and card size |
 | Account (Windows) | Your Home, subscriptions, likes, history and Watch later, once signed in; without, they stay on this computer |
+| Languages | English and 17 more; follows your computer, or pick one in Settings |
 | SponsorBlock | Skips sponsors, self promotion and subscribe reminders, marked on the seek bar |
 
 `meetube <link>` opens that video, on Windows in the window already open if there is one.
@@ -125,12 +127,12 @@ The app offers each new version, betas too. They are also on the releases page a
 
 There is no telemetry and no MeeTube server.
 
-Sign in opens Google's own page in a separate window. The app never sees your password and keeps only the YouTube session, encrypted by Windows for your user.
+Sign in opens Google's own page in a separate window. The app never sees your password. It keeps the YouTube session, encrypted by Windows for your user, and that window's browser, as Google lets only the browser that signed in renew the session. The app opens youtube.com in it now and then, unseen. Signing out removes both.
 
 **On your computer**, in `%APPDATA%\meetube\data` (Linux: `~/.local/share/meetube`, macOS: `~/Library/Application Support/meetube`):
 
 - `app.ron`: settings, history and Watch later (`app.ron.bak`: the same, as of the last start).
-- `session`: the YouTube session, once signed in.
+- `session` and `browser`: the YouTube session and the browser that renews it, while signed in.
 - `screen`: what linked phones find this app by, once you link one.
 - `meetube.log` and `meetube.old.log`: errors and which videos played, for this run and the one before. Links in it are cut to the site's name.
 
@@ -140,7 +142,7 @@ Uninstalling leaves that folder; delete it to remove everything.
 
 - **YouTube (Google)**: searches, and the videos and channels you open. Holding the pointer on a video loads it ahead, and For you asks about the last four videos in your history. A linked phone reaches the app through YouTube's own service for TVs.
 - **Microsoft**: what you say in voice search. Windows does the recognition, and with its online speech recognition the sound goes to Microsoft. It listens only from the microphone button until you stop speaking or cancel. MeeTube never records or keeps the sound.
-- **SponsorBlock** (sponsor.ajay.app): the id of each video you play. Off with Settings, Skip sponsors.
+- **SponsorBlock** (sponsor.ajay.app): the id of each video you play. Off with Settings, Playback, Skip sponsors.
 - **Return YouTube Dislike** (returnyoutubedislikeapi.com): the id of each video you play.
 - **GitHub**: the app asks for its newest version when it starts (api.github.com). The list of headphones and the profile you pick, if you use Headphone correction (raw.githubusercontent.com).
 

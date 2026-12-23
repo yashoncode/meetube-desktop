@@ -85,7 +85,7 @@ impl App {
     /// The video, letterboxed by mpv, with its controls in frosted pills over the bottom.
     pub(super) fn player_view(&mut self, ui: &mut Ui, rect: Rect) {
         let resp = ui.interact(rect, ui.scope_id().with("player"), Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Play or pause"));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Play or pause")));
         self.video_rect = rect;
         let now = ui.input(|i| i.time);
         // Not `resp.contains_pointer()`: that is false over the controls.
@@ -126,9 +126,11 @@ impl App {
             }
             return;
         }
-        let pic = picture(ui, player, self.gl.as_deref().filter(|_| !self.settings.sound.audio_only), rect, 0.into());
+        // A file of the sound alone has none.
+        let heard = self.settings.sound.audio_only || self.now.as_ref().is_some_and(|n| n.height == 0);
+        let pic = picture(ui, player, self.gl.as_deref().filter(|_| !heard), rect, 0.into());
         // Its thumbnail stands in for the picture.
-        if let Some(n) = self.now.as_ref().filter(|_| self.settings.sound.audio_only) {
+        if let Some(n) = self.now.as_ref().filter(|_| heard) {
             egui::Image::new(n.video.thumb()).uv(THUMB_UV).paint_at(ui, inside(rect));
         }
         let clock = Clock::of(player);
@@ -249,7 +251,7 @@ impl App {
                 acts.push(Act::Prev);
             }
         }
-        let after = self.after().filter(|v| !is_short && !v.title.is_empty()).map(|v| format!("Next: {} (Shift+N)", v.title));
+        let after = self.after().filter(|v| !is_short && !v.title.is_empty()).map(|v| trf!("Next: {} (Shift+N)", v.title));
         let r = round(ui, icon::NEXT, "next", after.as_deref().unwrap_or("Next (Shift+N)"));
         used(&r);
         if r.clicked() {
@@ -309,7 +311,7 @@ impl App {
         let menu = egui::Popup::menu(&gear).align(egui::RectAlign::TOP_END).gap(EDGE).show(|ui| {
             let heights = streams.map(|s| s.heights()).unwrap_or_default();
             if !heights.is_empty() {
-                ui.menu_button(format!("Quality    {}", quality_label(playing.height)), |ui| {
+                ui.menu_button(trf!("Quality    {}", quality_label(playing.height)), |ui| {
                     for h in heights {
                         if ui.selectable_label(playing.height == h, quality_label(h)).clicked() && playing.height != h {
                             acts.push(Act::Height(h));
@@ -319,9 +321,9 @@ impl App {
             }
             // Neither has a page around the video to light.
             if is_short || !(self.settings.cinema || self.fullscreen) {
-                ui.checkbox(&mut self.settings.ambient, "Ambient mode");
+                ui.checkbox(&mut self.settings.ambient, tr("Ambient mode"));
             }
-            ui.menu_button(format!("Speed    {}x", self.settings.speed), |ui| {
+            ui.menu_button(trf!("Speed    {}x", self.settings.speed), |ui| {
                 for s in SPEEDS {
                     if ui.selectable_label(self.settings.speed == s, format!("{s}x")).clicked() {
                         acts.push(Act::Speed(s));
@@ -330,9 +332,9 @@ impl App {
             });
             if let Some(s) = streams.filter(|_| captions) {
                 let picked = pick_caption(s, &self.settings.caption).filter(|_| self.settings.captions).map(|c| c.name.as_str());
-                ui.menu_button(format!("Captions    {}", picked.unwrap_or("Off")), |ui| {
+                ui.menu_button(trf!("Captions    {}", picked.unwrap_or(tr("Off"))), |ui| {
                     egui::ScrollArea::vertical().max_height((rect.height() - 120.0).clamp(120.0, 420.0)).show(ui, |ui| {
-                        if ui.selectable_label(picked.is_none(), "Off").clicked() && picked.is_some() {
+                        if ui.selectable_label(picked.is_none(), tr("Off")).clicked() && picked.is_some() {
                             acts.push(Act::Captions);
                         }
                         for c in &s.captions {
@@ -344,31 +346,31 @@ impl App {
                 });
             }
             let left = match self.sleep {
-                Some(extras::Sleep::At(t)) => format!("{} min", t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
-                Some(extras::Sleep::EndOfVideo) => "End of video".into(),
-                None => "Off".into(),
+                Some(extras::Sleep::At(t)) => trf!("{} min", t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
+                Some(extras::Sleep::EndOfVideo) => tr("End of video").to_owned(),
+                None => tr("Off").to_owned(),
             };
-            ui.menu_button(format!("Sleep timer    {left}"), |ui| {
-                if ui.selectable_label(self.sleep.is_none(), "Off").clicked() {
+            ui.menu_button(trf!("Sleep timer    {}", left), |ui| {
+                if ui.selectable_label(self.sleep.is_none(), tr("Off")).clicked() {
                     acts.push(Act::Sleep(None));
                 }
                 for m in [10, 15, 20, 30, 45, 60] {
-                    if ui.button(format!("{m} minutes")).clicked() {
+                    if ui.button(trf!("{} minutes", m)).clicked() {
                         acts.push(Act::Sleep(Some(extras::Sleep::At(Instant::now() + Duration::from_secs(m * 60)))));
                     }
                 }
-                if ui.selectable_label(self.sleep == Some(extras::Sleep::EndOfVideo), "End of video").clicked() {
+                if ui.selectable_label(self.sleep == Some(extras::Sleep::EndOfVideo), tr("End of video")).clicked() {
                     acts.push(Act::Sleep(Some(extras::Sleep::EndOfVideo)));
                 }
             });
             let looped = matches!(&self.player, Some(Ok(p)) if p.looped());
-            if ui.selectable_label(looped, "Loop").clicked() {
+            if ui.selectable_label(looped, tr("Loop")).clicked() {
                 acts.push(Act::Loop(!looped));
             }
-            if ui.button("Picture in picture    P").clicked() {
+            if ui.button(tr("Picture in picture    P")).clicked() {
                 acts.push(Act::Pip);
             }
-            if ui.button("Sound").clicked() {
+            if ui.button(tr("Sound")).clicked() {
                 acts.push(Act::Sound);
             }
         });
@@ -387,7 +389,7 @@ impl App {
             let mut child = ui.new_child(UiBuilder::new().id_salt("autoplay").max_rect(Rect::from_min_size(pos2(at.left() + 2.0, y - 14.0), vec2(48.0, 28.0))));
             // Glass on glass: a lighter pane with a rim of light.
             let pane = Glass { accent: Color32::from_white_alpha(44), weak: Color32::TRANSPARENT, ..g };
-            let r = pane.switch(&mut child, &mut self.settings.autoplay, "Autoplay").on_hover_text(tip);
+            let r = pane.switch(&mut child, &mut self.settings.autoplay, "Autoplay").on_hover_text(tr(tip));
             used(&r);
             // Its knob says what it is for.
             let t = child.ctx().animate_bool(r.id, self.settings.autoplay);
@@ -524,8 +526,9 @@ impl App {
                 ui.painter().galley(pos2(card.left() + 14.0, rect.bottom() + y), galley, color);
             }
             let Some(Ok(player)) = &mut self.player else { return };
-            let pic = picture(ui, player, self.gl.as_deref().filter(|_| !self.settings.sound.audio_only), rect, top);
-            if self.settings.sound.audio_only {
+            let heard = self.settings.sound.audio_only || playing.height == 0;
+            let pic = picture(ui, player, self.gl.as_deref().filter(|_| !heard), rect, top);
+            if heard {
                 egui::Image::new(playing.video.thumb()).uv(THUMB_UV).corner_radius(top).paint_at(ui, rect);
             }
             let clock = Clock::of(player);
@@ -555,9 +558,9 @@ impl App {
         let next = self.counting();
         // Nothing left to show, as when the next video can't play: the window says why.
         let (Some(Ok(player)), Some(playing)) = (&mut self.player, &self.now) else { return self.toggle_pip() };
-        let audio_only = self.settings.sound.audio_only;
-        let pic = picture(ui, player, self.gl.as_deref().filter(|_| !audio_only), rect, 0.into());
-        if let Some(n) = self.now.as_ref().filter(|_| audio_only) {
+        let heard = self.settings.sound.audio_only || playing.height == 0;
+        let pic = picture(ui, player, self.gl.as_deref().filter(|_| !heard), rect, 0.into());
+        if let Some(n) = self.now.as_ref().filter(|_| heard) {
             egui::Image::new(n.video.thumb()).uv(THUMB_UV).paint_at(ui, inside(rect));
         }
         let clock = Clock::of(player);
@@ -678,7 +681,7 @@ fn inside(rect: Rect) -> Rect {
 
 /// What went wrong, in the middle of the video.
 fn message(ui: &Ui, rect: Rect, text: &str) {
-    let mut job = LayoutJob::simple(text.to_owned(), FontId::proportional(15.0), Color32::WHITE, (rect.width() - 48.0).max(80.0));
+    let mut job = LayoutJob::simple(tr(text).to_owned(), FontId::proportional(15.0), Color32::WHITE, (rect.width() - 48.0).max(80.0));
     job.halign = Align::Center;
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(rect.center() - vec2(0.0, galley.size().y / 2.0), galley, Color32::WHITE);
@@ -701,7 +704,7 @@ fn time(ui: &Ui, at: egui::Pos2, pos: Arc<egui::Galley>, total: Arc<egui::Galley
 fn spot(ui: &Ui, rect: Rect, id: &str, tip: &str) -> Response {
     let resp = named(ui.interact(rect, ui.scope_id().with(id), Sense::click()), tip);
     glass::of(true).state(ui.painter(), rect, rect.height() / 2.0, Color32::WHITE, &resp);
-    resp.on_hover_text(tip)
+    resp.on_hover_text(tr(tip))
 }
 
 /// One with a white icon, underlined when `on`.
@@ -727,7 +730,7 @@ fn seek_bar(ui: &Ui, pic: Pic, rect: Rect, clock: &Clock, playing: &Now, big: bo
     let dur = clock.dur;
     // Not for the keyboard's focus: the arrows, J and L seek from anywhere.
     let resp = ui.interact(rect, ui.scope_id().with("seek"), Sense::CLICK | Sense::DRAG).on_hover_cursor(CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::slider(dur > 0.0, clock.pos, "Seek"));
+    resp.widget_info(|| WidgetInfo::slider(dur > 0.0, clock.pos, tr("Seek")));
     let held = resp.interact_pointer_pos().map(|p| frac((p.x - rect.left()) as f64, rect.width() as f64)).filter(|_| dur > 0.0);
     let active = dur > 0.0 && (resp.hovered() || resp.is_pointer_button_down_on());
     let h = 3.0 + big as u8 as f32 + if active { 2.0 } else { 0.0 };
@@ -804,7 +807,7 @@ fn chapter_at(chapters: &[Chapter], t: f64) -> Option<&Chapter> {
 /// from the arrows when the keyboard is on it.
 fn volume_bar(ui: &Ui, rect: Rect, vol: f64) -> (Option<f64>, Response) {
     let resp = ui.interact(rect, ui.scope_id().with("volume"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::slider(true, vol, "Volume"));
+    resp.widget_info(|| WidgetInfo::slider(true, vol, tr("Volume")));
     let track = Rect::from_center_size(rect.center(), vec2((rect.width() - 14.0).max(1.0), 4.0));
     let mut level = resp.interact_pointer_pos().map(|p| frac((p.x - track.left()) as f64, track.width() as f64) as f64 * 100.0);
     if resp.has_focus() {
@@ -837,10 +840,11 @@ fn nearest_corner(win: Rect, p: egui::Pos2) -> u8 {
     (p.x >= win.center().x) as u8 | (((p.y >= win.center().y) as u8) << 1)
 }
 
-fn quality_label(h: u32) -> String {
+pub(super) fn quality_label(h: u32) -> String {
     match h {
+        4320 => "8K".into(),
         2160 => "4K".into(),
-        0 => "Auto".into(),
+        0 => tr("Auto").to_owned(),
         h => format!("{h}p"),
     }
 }

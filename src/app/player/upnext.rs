@@ -109,7 +109,7 @@ fn large(ui: &mut Ui, card: Rect, radius: f32, next: &Next, acts: &mut Vec<Act>)
     let thumb = Rect::from_min_size(inner.min, vec2(128.0, 72.0));
     browse::picture(ui, &v.thumb(), THUMB_UV, thumb, glass::radius().min(10.0) as u8);
     let mut at = pos2(thumb.right() + 12.0, inner.top() - 1.0);
-    for (text, font, color, rows) in [(format!("Up next in {}", next.secs()), FontId::proportional(12.5), weak, 1), (v.title.clone(), glass::semibold(14.5), Color32::WHITE, 2), (v.channel.clone(), FontId::proportional(12.5), weak, 1)] {
+    for (text, font, color, rows) in [(trf!("Up next in {}", next.secs()), FontId::proportional(12.5), weak, 1), (v.title.clone(), glass::semibold(14.5), Color32::WHITE, 2), (v.channel.clone(), FontId::proportional(12.5), weak, 1)] {
         let galley = text_in(ui, text, font, color, inner.right() - at.x, rows);
         let h = galley.size().y;
         ui.painter().galley(at, galley, color);
@@ -124,7 +124,7 @@ fn large(ui: &mut Ui, card: Rect, radius: f32, next: &Next, acts: &mut Vec<Act>)
         let p = ui.painter();
         p.rect_filled(r, 18.0, fill);
         g.state(p, r, 18.0, g.text, &resp);
-        p.text(r.center(), Align2::CENTER_CENTER, label, glass::semibold(14.0), g.text);
+        p.text(r.center(), Align2::CENTER_CENTER, tr(label), glass::semibold(14.0), g.text);
         if resp.clicked() {
             acts.push(act);
         }
@@ -145,7 +145,7 @@ fn compact(ui: &mut Ui, card: Rect, next: &Next, acts: &mut Vec<Act>) {
     let left = ring.x + 26.0;
     let room = card.right() - 80.0 - left;
     if room > 40.0 {
-        for (text, font, color, top) in [("Up next", FontId::proportional(11.5), glass::of(true).weak, -17.0), (next.video.title.as_str(), glass::semibold(13.0), Color32::WHITE, -2.0)] {
+        for (text, font, color, top) in [(tr("Up next"), FontId::proportional(11.5), glass::of(true).weak, -17.0), (next.video.title.as_str(), glass::semibold(13.0), Color32::WHITE, -2.0)] {
             let galley = text_in(ui, text.to_owned(), font, color, room, 1);
             ui.painter().galley(pos2(left, y + top), galley, color);
         }

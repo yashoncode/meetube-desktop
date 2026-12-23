@@ -2,8 +2,10 @@
 
 mod app;
 mod covers;
+mod download;
 mod glass;
 mod instance;
+mod lang;
 mod loader;
 mod lounge;
 mod mpv;
@@ -26,8 +28,8 @@ use std::path::{Path, PathBuf};
 fn main() {
     // A process of its own, so it comes before the log and the one window rule.
     #[cfg(windows)]
-    if std::env::args().nth(1).as_deref() == Some("--sign-in") {
-        signin::run();
+    if let Some(a @ ("--sign-in" | "--renew")) = std::env::args().nth(1).as_deref() {
+        signin::run(a == "--renew");
     }
 
     // Another place for the settings and history, to try things without touching one's own.

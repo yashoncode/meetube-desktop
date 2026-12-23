@@ -37,6 +37,23 @@ impl Session {
         if let Some(f) = file() {
             let _ = std::fs::remove_file(f);
         }
+        forget_browser();
+    }
+
+    /// Takes what the browser has now for the session that had `sent`. Whether Google changed it.
+    #[cfg(windows)]
+    pub fn replace(&self, sent: &str, header: &str) -> bool {
+        let (mut cookies, new) = (self.0.lock().unwrap(), parse(header));
+        if secret(&new).is_none() || secret(&cookies).is_none() || secret(&cookies) != secret(&parse(sent)) {
+            return false;
+        }
+        let changed = get(&cookies, "__Secure-1PSIDTS") != get(&new, "__Secure-1PSIDTS");
+        *cookies = new;
+        // Not from a test, which has none of its own.
+        if !cfg!(test) {
+            save(&cookies);
+        }
+        changed
     }
 
     /// YouTube doesn't take it now. What is kept stays: the next start tries it again.
@@ -119,6 +136,27 @@ pub fn data_dir() -> Option<PathBuf> {
     }
 }
 
+/// The sign-in window's browser, kept while signed in: Google ties a session to a key that only the browser
+/// that signed in has, and ends one that isn't renewed with it.
+pub fn browser() -> Option<PathBuf> {
+    Some(data_dir()?.join("browser"))
+}
+
+/// Takes that browser away, once it is no longer running.
+pub fn forget_browser() {
+    let Some(dir) = browser().filter(|d| d.exists()) else { return };
+    std::thread::spawn(move || {
+        for _ in 0..60 {
+            // Signed in again meanwhile.
+            if file().is_some_and(|f| f.exists()) || std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        log::warn!("the sign-in browser's folder couldn't be removed");
+    });
+}
+
 fn file() -> Option<PathBuf> {
     Some(data_dir()?.join("session"))
 }
@@ -197,6 +235,18 @@ mod tests {
         s.renew("SAPISID=other", ["SIDCC=9"].into_iter());
         s.renew("SAPISID=a", ["SAPISID=EXPIRED; Max-Age=0", "SIDCC=; Path=/", "OLD=x; max-age=0"].into_iter());
         assert_eq!(header(&s.0.lock().unwrap()), "SAPISID=a; SIDCC=1; OLD=2; T=a=b");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn takes_the_browsers_cookies_for_the_same_session_only() {
+        let s = Session(Arc::new(Mutex::new(parse("SAPISID=a; __Secure-1PSIDTS=1"))));
+        assert!(!s.replace("SAPISID=other", "SAPISID=a; __Secure-1PSIDTS=2"));
+        assert!(!s.replace("SAPISID=a", "PREF=1"));
+        assert_eq!(header(&s.0.lock().unwrap()), "SAPISID=a; __Secure-1PSIDTS=1");
+        assert!(s.replace("SAPISID=a", "SAPISID=a; __Secure-1PSIDTS=2"));
+        assert!(!s.replace("SAPISID=a", "SAPISID=a; __Secure-1PSIDTS=2; SIDCC=3"));
+        assert_eq!(header(&s.0.lock().unwrap()), "SAPISID=a; __Secure-1PSIDTS=2; SIDCC=3");
     }
 
     #[cfg(windows)]

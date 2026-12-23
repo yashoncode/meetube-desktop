@@ -73,7 +73,7 @@ impl App {
         match cmd {
             Cmd::Phones(p) => {
                 if let Some(new) = p.iter().find(|n| !self.remote.phones.contains(n)).or(p.last().filter(|_| p.len() > self.remote.phones.len())) {
-                    self.say(format!("{new} is connected"));
+                    self.say(trf!("{} is connected", new));
                     self.remote.link = None;
                     self.remote.told = None;
                 }
@@ -211,7 +211,7 @@ impl App {
 
     pub(super) fn phone_settings(&mut self, ui: &mut Ui, g: &Glass) {
         let names = self.remote.phones.join(", ");
-        let sub = if names.is_empty() { "Send videos here from MeeTube or YouTube on your phone, and control them from there".to_owned() } else { format!("Connected: {names}") };
+        let sub = if names.is_empty() { "Send videos here from MeeTube or YouTube on your phone, and control them from there".to_owned() } else { trf!("Connected: {}", names) };
         browse::setting(ui, g, "Use your phone as the remote", &sub, 150.0, |ui| {
             if g.tonal(ui, None, "Link a phone").clicked() {
                 self.start_lounge();
@@ -223,7 +223,7 @@ impl App {
                 if g.tonal(ui, None, "Unlink all").clicked() {
                     // Without its name at YouTube nobody finds it.
                     match file().map(std::fs::remove_file) {
-                        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => self.say(format!("The phones couldn't be unlinked: {e}")),
+                        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => self.say(trf!("The phones couldn't be unlinked: {}", e)),
                         _ => {
                             self.remote = Default::default();
                             self.say("No phone is linked any more");
@@ -248,10 +248,10 @@ impl App {
         let (mut again, mut close) = (false, false);
         let r = egui::Modal::new(egui::Id::unique("link phone")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(24)).show(ctx, |ui| {
             ui.set_width(400.0);
-            ui.label(RichText::new("Link a phone").font(glass::bold(18.0)));
+            ui.label(RichText::new(tr("Link a phone")).font(glass::bold(18.0)));
             ui.add_space(8.0);
-            ui.label("MeeTube on the phone: Settings, then Link with TV code.");
-            ui.label("YouTube on the phone: Settings, Watch on TV, Enter TV code.");
+            ui.label(tr("MeeTube on the phone: Settings, then Link with TV code."));
+            ui.label(tr("YouTube on the phone: Settings, Watch on TV, Enter TV code."));
             ui.add_space(16.0);
             ui.vertical_centered(|ui| match link {
                 None => drop(crate::loader::show(ui, 40.0)),

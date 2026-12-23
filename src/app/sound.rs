@@ -57,8 +57,10 @@ pub(super) struct SoundUi {
     unkept: Cell<Option<Instant>>,
     /// The filters this libmpv lacks.
     missing: OnceCell<Vec<&'static str>>,
+    /// Whether it has `pitch`: asked once, since mpv may keep a frame waiting for the answer.
+    pitch: OnceCell<bool>,
     /// The sound picked for one video: its id, the track's.
-    track: Option<(String, String)>,
+    pub(super) track: Option<(String, String)>,
     /// mpv's outputs, name and description, and when the list was last looked at.
     devices: Vec<(String, String)>,
     looked: Option<Instant>,
@@ -146,7 +148,7 @@ impl App {
         egui::Window::new("Sound").title_bar(false).resizable(false).frame(frame).default_pos(pos2(win.right() - size.x - 24.0, win.top() + 64.0)).default_size(size).show(ctx, |ui| {
             ui.set_width(size.x - 40.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Sound").font(glass::bold(20.0)).color(g.text));
+                ui.label(RichText::new(tr("Sound")).font(glass::bold(20.0)).color(g.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if g.icon_button(ui, icon::CLOSE, 36.0, false, "Close").clicked() {
                         self.sound.open = false;
@@ -168,7 +170,7 @@ impl App {
         ui.add_space(8.0);
         let missing = self.sound.missing.get().filter(|m| !m.is_empty() && self.sound.tab < 2);
         if let Some(m) = missing {
-            ui.label(RichText::new(format!("These are off: this libmpv was built without {}", m.join(", "))).color(g.weak));
+            ui.label(RichText::new(trf!("These are off: this libmpv was built without {}", m.join(", "))).color(g.weak));
         }
         let able = missing.is_none();
         ui.add_enabled_ui(able, |ui| match self.sound.tab {
@@ -178,7 +180,7 @@ impl App {
         });
         if self.settings.sound != Sound::default() {
             ui.add_space(8.0);
-            if ui.button("Reset sound to default").clicked() {
+            if ui.button(tr("Reset sound to default")).clicked() {
                 self.settings.sound = Sound::default();
                 self.sound.track = None;
             }
@@ -206,10 +208,10 @@ impl App {
                 (s.bands, s.preset) = (bands, None);
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Double click a band for 0").font(FontId::proportional(13.0)).color(g.weak));
+                ui.label(RichText::new(tr("Double click a band for 0")).font(FontId::proportional(13.0)).color(g.weak));
                 if s.levels() != [0.0; 10] {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Reset").clicked() {
+                        if ui.button(tr("Reset")).clicked() {
                             (s.bands, s.preset) = ([0.0; 10], None);
                         }
                     });
@@ -222,7 +224,7 @@ impl App {
             if name.is_some() && g.icon_button(ui, icon::CLOSE, 36.0, false, "Turn the correction off").clicked() {
                 s.headphones = None;
             }
-            if ui.button(if self.sound.picking { "Done" } else if name.is_some() { "Change" } else { "Choose" }).clicked() {
+            if ui.button(tr(if self.sound.picking { "Done" } else if name.is_some() { "Change" } else { "Choose" })).clicked() {
                 self.sound.picking = !self.sound.picking;
             }
         });
@@ -240,21 +242,21 @@ impl App {
             let http = http.clone();
             s.got = Some(ask(&ctx, async move { Got::Models(model::autoeq_models(&http).await) }));
         }
-        let field = ui.add(egui::TextEdit::singleline(&mut s.query).hint_text("Search headphones").desired_width(f32::INFINITY).margin(vec2(14.0, 9.0)));
-        field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Search headphones"));
+        let field = ui.add(egui::TextEdit::singleline(&mut s.query).hint_text(tr("Search headphones")).desired_width(f32::INFINITY).margin(vec2(14.0, 9.0)));
+        field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, tr("Search headphones")));
         if field.changed() || (s.found.is_empty() && s.query.is_empty()) {
             let q = s.query.to_lowercase();
             s.found = s.models.iter().enumerate().filter(|(_, m)| q.split_whitespace().all(|w| m.words.contains(w))).map(|(i, _)| i).collect();
         }
         if !s.status.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(s.status).color(g.weak));
-                if s.got.is_none() && s.models.is_empty() && ui.button("Try again").clicked() {
+                ui.label(RichText::new(tr(s.status)).color(g.weak));
+                if s.got.is_none() && s.models.is_empty() && ui.button(tr("Try again")).clicked() {
                     s.status = "";
                 }
             });
         } else if s.found.is_empty() {
-            ui.label(RichText::new("No headphones by that name").color(g.weak));
+            ui.label(RichText::new(tr("No headphones by that name")).color(g.weak));
         }
         const ROW: f32 = 46.0;
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -262,12 +264,12 @@ impl App {
             for m in rows.filter_map(|i| s.models.get(*s.found.get(i)?)) {
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                 g.state(ui.painter(), rect, 10.0, g.text, &resp);
-                for (text, font, color, y) in [(m.name.clone(), glass::semibold(14.0), g.text, 5.0), (format!("Measured by {}", m.source), FontId::proportional(12.5), g.weak, 25.0)] {
+                for (text, font, color, y) in [(m.name.clone(), glass::semibold(14.0), g.text, 5.0), (trf!("Measured by {}", m.source), FontId::proportional(12.5), g.weak, 25.0)] {
                     let mut job = LayoutJob::simple_singleline(text, font, color);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 24.0);
                     ui.painter().galley(rect.min + vec2(12.0, y), ui.painter().layout_job(job), color);
                 }
-                if named(resp, &format!("{}, measured by {}", m.name, m.source)).clicked() {
+                if named(resp, &trf!("{}, measured by {}", m.name, m.source)).clicked() {
                     s.status = "Getting the correction…";
                     let (name, url, http) = (m.name.clone(), m.url(), http.clone());
                     s.got = Some(ask(&ctx, async move { Got::Correction(name, model::fetch(&http, &url).await) }));
@@ -275,7 +277,7 @@ impl App {
             }
         });
         ui.add_space(8.0);
-        ui.label(RichText::new("Profiles by AutoEq (github.com/jaakkopasanen/AutoEq)").font(FontId::proportional(12.5)).color(g.weak));
+        ui.label(RichText::new(tr("Profiles by AutoEq (github.com/jaakkopasanen/AutoEq)")).font(FontId::proportional(12.5)).color(g.weak));
         ui.spacing_mut().item_spacing.y = 8.0;
     }
 
@@ -307,7 +309,7 @@ impl App {
 
     fn effects(&mut self, ui: &mut Ui, g: &Glass) {
         let s = &mut self.settings.sound;
-        level(ui, g, "Volume boost", "Up to twice as loud", &mut s.boost, 100.0..=200.0, 5.0, 100.0, |v| if v > 100.0 { format!("{v:.0}%") } else { "Off".into() });
+        level(ui, g, "Volume boost", "Up to twice as loud", &mut s.boost, 100.0..=200.0, 5.0, 100.0, |v| if v > 100.0 { format!("{v:.0}%") } else { tr("Off").to_owned() });
         setting(ui, g, "Stable volume", "Evens out the loud and quiet parts", 48.0, |ui| {
             g.switch(ui, &mut s.stable, "Stable volume");
         });
@@ -321,16 +323,16 @@ impl App {
             }
         });
         level(ui, g, "Balance", "", &mut s.balance, -1.0..=1.0, 0.05, 0.0, |v| match (v * 100.0).round() {
-            0.0 => "Centre".into(),
-            v if v < 0.0 => format!("{:.0}% left", -v),
-            v => format!("{v:.0}% right"),
+            0.0 => tr("Centre").to_owned(),
+            v if v < 0.0 => trf!("{}% left", format!("{:.0}", -v)),
+            v => trf!("{}% right", format!("{:.0}", v)),
         });
         setting(ui, g, "Mono", "The same sound in both ears", 48.0, |ui| {
             g.switch(ui, &mut s.mono, "Mono");
         });
         // mpv has `pitch` since 0.40, and shifts it with the filter that keeps it at other speeds.
-        if s.keep_pitch && self.player.as_ref().is_none_or(|p| p.as_ref().is_ok_and(|p| p.get_string("pitch").is_some())) {
-            level(ui, g, "Pitch", "", &mut s.pitch, -6.0..=6.0, 0.5, 0.0, |v| if v == 0.0 { "Normal".into() } else { format!("{v:+} semitones") });
+        if s.keep_pitch && self.player.as_ref().is_none_or(|p| p.as_ref().is_ok_and(|p| *self.sound.pitch.get_or_init(|| p.get_string("pitch").is_some()))) {
+            level(ui, g, "Pitch", "", &mut s.pitch, -6.0..=6.0, 0.5, 0.0, |v| if v == 0.0 { tr("Normal").to_owned() } else { trf!("{} semitones", format!("{:+}", v)) });
         }
         setting(ui, g, "Natural voice", "Keeps the pitch when you speed up or slow down", 48.0, |ui| {
             if g.switch(ui, &mut s.keep_pitch, "Natural voice").changed() {
@@ -376,7 +378,7 @@ impl App {
         names.extend(self.sound.devices.iter().map(|d| d.1.as_str()));
         let mut at = s.device.as_ref().map_or(Some(0), |d| self.sound.devices.iter().position(|(n, _)| *n == d.0).map(|i| i + 1));
         // Picked, and not plugged in now: the system's plays until it is.
-        let gone = s.device.as_ref().filter(|_| at.is_none()).map(|d| format!("{} isn't connected", d.1));
+        let gone = s.device.as_ref().filter(|_| at.is_none()).map(|d| trf!("{} isn't connected", d.1));
         if gone.is_some() {
             at = Some(0);
         }
@@ -410,12 +412,12 @@ fn devices(p: &mpv::Player) -> Vec<(String, String)> {
 /// A drop-down; what was picked, when it changes.
 fn choice(ui: &mut Ui, name: &str, w: f32, options: &[&str], at: usize) -> Option<usize> {
     let mut to = at;
-    let r = egui::ComboBox::from_id_salt(name).selected_text(options[at]).width(w).truncate().show_ui(ui, |ui| {
+    let r = egui::ComboBox::from_id_salt(name).selected_text(tr(options[at])).width(w).truncate().show_ui(ui, |ui| {
         for (i, o) in options.iter().enumerate() {
-            ui.selectable_value(&mut to, i, *o);
+            ui.selectable_value(&mut to, i, tr(o));
         }
     });
-    r.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{name}: {}", options[at])));
+    r.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{}: {}", tr(name), tr(options[at]))));
     (to != at).then_some(to)
 }
 
@@ -425,7 +427,7 @@ fn level(ui: &mut Ui, g: &Glass, name: &str, sub: &str, v: &mut f32, range: std:
     const W: f32 = 150.0;
     setting(ui, g, name, sub, W + 92.0, |ui| {
         let (rect, resp) = ui.allocate_exact_size(vec2(W, 28.0), Sense::click_and_drag());
-        resp.widget_info(|| WidgetInfo::slider(true, *v as f64, name));
+        resp.widget_info(|| WidgetInfo::slider(true, *v as f64, tr(name)));
         let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 14.0, 4.0));
         let to = resp.interact_pointer_pos().map(|p| egui::remap_clamp(p.x, track.x_range(), range.clone())).map(|x| (x / step).round() * step);
         if let Some(to) = to.or_else(|| arrows(ui, &resp, false).map(|n| *v + n * step)) {

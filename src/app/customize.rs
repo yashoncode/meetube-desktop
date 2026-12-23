@@ -110,7 +110,7 @@ impl App {
         if let Err(e) = glass::fonts(&self.ctx, look.font, &look.font_file) {
             log::warn!("{}: {e}", look.font_file);
             self.settings.look.font = 0;
-            self.say(format!("{e}. The app's own font is back."));
+            self.say(trf!("{}. The app's own font is back.", e));
         }
     }
 
@@ -174,65 +174,67 @@ impl App {
         window.set_title_text_color(c(look.1));
     }
 
-    /// Customization's part of Settings.
-    pub(super) fn look_settings(&mut self, ui: &mut Ui) {
-        let g = Glass::of(ui);
-        let was = self.settings.look.clone();
+    /// Theme, colour, and how things are shaped.
+    pub(super) fn appearance_settings(&mut self, ui: &mut Ui, g: &Glass) {
+        section(ui, g, "Theme and colour", |ui| {
+            setting(ui, g, "Theme", "", 230.0, |ui| {
+                if let Some(t) = g.track(ui, &["Light", "Dark", "System"], [2, 1, 0][self.settings.theme.min(2)]) {
+                    self.settings.theme = [2, 1, 0][t];
+                    self.apply_theme();
+                }
+            });
+            setting(ui, g, "Pure black", "The dark theme on black, for OLED screens", 48.0, |ui| {
+                g.switch(ui, &mut self.settings.look.black, "Pure black");
+            });
+            setting(ui, g, "Colour", "Follows the video playing, or stays the one picked here", 230.0, |ui| {
+                if let Some(i) = g.track(ui, &["From the video", "Picked"], usize::from(!self.settings.accent_from_video)) {
+                    self.settings.accent_from_video = i == 0;
+                    self.apply_theme();
+                }
+            });
+            if let Some(rgb) = swatches(ui, g, Some(self.settings.accent)) {
+                self.settings.accent = rgb;
+                self.settings.accent_from_video = false;
+                self.apply_theme();
+            }
+        });
         let look = &mut self.settings.look;
-        let (mut browse, mut browse_picture) = (false, false);
-
-        section(ui, &g, "Look", |ui| {
-            setting(ui, &g, "Pure black", "The dark theme on black, for OLED screens", 48.0, |ui| {
-                g.switch(ui, &mut look.black, "Pure black");
-            });
-            setting(ui, &g, "Corners", "How round pictures, cards and menus are", 230.0, |ui| slider(ui, &g, &mut look.radius, 0..=24, "", "Corners"));
-            setting(ui, &g, "Cards", "How large videos are in a list, and so how many fit side by side", 230.0, |ui| pick(ui, &g, &["Small", "Medium", "Large"], &mut look.cards));
-            setting(ui, &g, "Less motion", "Things appear at once, and the spinner stands still", 48.0, |ui| {
-                g.switch(ui, &mut look.still, "Less motion");
-            });
+        section(ui, g, "Look", |ui| {
+            setting(ui, g, "Corners", "How round pictures, cards and menus are", 230.0, |ui| slider(ui, g, &mut look.radius, 0..=24, "", "Corners"));
+            setting(ui, g, "Cards", "How large videos are in a list, and so how many fit side by side", 230.0, |ui| pick(ui, g, &["Small", "Medium", "Large"], &mut look.cards));
         });
-
-        section(ui, &g, "Loading spinner", |ui| {
-            let picked = look.loader.min(loader::NAMES.len() - 1);
-            if let Some(i) = tiles(ui, &g, &loader::NAMES, picked, 150.0, 112.0, |ui, i, r| loader::paint(ui, i, Rect::from_center_size(r.center(), vec2(48.0, 48.0)), g.dark)) {
-                look.loader = i;
-            }
+        section(ui, g, "Start over", |ui| {
+            setting(ui, g, "Reset look to default", "Theme, colours, sizes, font, player, spinner and icon", 130.0, |ui| self.reset_look(ui, g));
         });
+    }
 
-        section(ui, &g, "App icon", |ui| {
-            ui.label(RichText::new("For the window and the taskbar while MeeTube is open. Shortcuts keep the icon they came with.").color(g.weak).size(13.0));
-            ui.add_space(4.0);
-            let ground = look.ground;
-            if let Some(i) = tiles(ui, &g, &ICONS.map(|i| i.0), look.icon, 94.0, 104.0, |ui, i, r| {
-                let (name, png) = Look { icon: i, ground, ..Default::default() }.icon();
-                egui::Image::from_bytes(name, png).paint_at(ui, Rect::from_center_size(r.center(), vec2(52.0, 52.0)));
-            }) {
-                look.icon = i;
-            }
-            if ICONS[look.icon.min(ICONS.len() - 1)].1.len() > 1 {
-                setting(ui, &g, "Icon background", "", 340.0, |ui| pick(ui, &g, &GROUNDS, &mut look.ground));
-            }
-        });
-
-        section(ui, &g, "Text", |ui| {
+    pub(super) fn text_settings(&mut self, ui: &mut Ui, g: &Glass) {
+        setting(ui, g, "Language", "", 230.0, |ui| self.language_picker(ui));
+        ui.add_space(24.0);
+        let look = &mut self.settings.look;
+        section(ui, g, "Text", |ui| {
             let file = std::path::Path::new(&look.font_file).file_name().map(|n| n.to_string_lossy().into_owned());
             let sub = if look.font == 2 { file.clone().unwrap_or_default() } else { "Yours is a TTF or OTF file, which can be dropped here too".to_owned() };
             // Off Windows there is no telling which font is the system's, nor a dialog to ask with.
             let fonts: &[&str] = if cfg!(windows) { &["MeeTube", "System", "Your file"] } else { &["MeeTube", "Your file"] };
             let yours = fonts.len() - 1;
-            setting(ui, &g, "Font", &sub, 270.0, |ui| {
+            setting(ui, g, "Font", &sub, 270.0, |ui| {
                 if let Some(i) = g.track(ui, fonts, if look.font == 2 { yours } else { look.font }) {
                     match (i == yours, file.is_some()) {
                         (false, _) => look.font = i,
                         (true, true) => look.font = 2,
-                        (true, false) => browse = true,
+                        (true, false) => browse_file(ui.ctx().clone(), false),
                     }
                 }
             });
             if look.font == 2 && cfg!(windows) {
-                setting(ui, &g, "Font file", "", 130.0, |ui| browse |= g.tonal(ui, None, "Choose…").clicked());
+                setting(ui, g, "Font file", "", 130.0, |ui| {
+                    if g.tonal(ui, None, "Choose…").clicked() {
+                        browse_file(ui.ctx().clone(), false);
+                    }
+                });
             }
-            setting(ui, &g, "Size of everything", "Ctrl with + and - does the same", 400.0, |ui| {
+            setting(ui, g, "Size of everything", "Ctrl with + and - does the same", 400.0, |ui| {
                 let now = ui.ctx().zoom_factor();
                 let at = ZOOMS.iter().position(|z| (z - now).abs() < 0.01).unwrap_or(ZOOMS.len());
                 if let Some(i) = g.track(ui, &["80%", "90%", "100%", "110%", "125%", "150%"], at) {
@@ -240,28 +242,87 @@ impl App {
                 }
             });
         });
+    }
 
-        section(ui, &g, "Over the video", |ui| {
-            setting(ui, &g, "Buttons", "What is behind them", 370.0, |ui| pick(ui, &g, &["Frosted", "See-through", "Solid", "Minimal"], &mut look.frost));
-            if look.frost == 0 {
-                setting(ui, &g, "Blur", "How much the frost hides of the picture", 230.0, |ui| slider(ui, &g, &mut look.blur, 4..=20, "", "Blur"));
+    pub(super) fn icon_settings(&mut self, ui: &mut Ui, g: &Glass) {
+        let look = &mut self.settings.look;
+        section(ui, g, "App icon", |ui| {
+            ui.label(RichText::new(tr("For the window and the taskbar while MeeTube is open. Shortcuts keep the icon they came with.")).color(g.weak).size(13.0));
+            ui.add_space(4.0);
+            let ground = look.ground;
+            if let Some(i) = tiles(ui, g, &ICONS.map(|i| i.0), look.icon, 94.0, 104.0, |ui, i, r| {
+                let (name, png) = Look { icon: i, ground, ..Default::default() }.icon();
+                egui::Image::from_bytes(name, png).paint_at(ui, Rect::from_center_size(r.center(), vec2(52.0, 52.0)));
+            }) {
+                look.icon = i;
             }
-            setting(ui, &g, "Size of the mini player", "", 230.0, |ui| slider(ui, &g, &mut look.mini, MINI, "%", "Mini player's size"));
-            setting(ui, &g, "Seek bar", "The part already played", 230.0, |ui| {
+            if ICONS[look.icon.min(ICONS.len() - 1)].1.len() > 1 {
+                setting(ui, g, "Icon background", "", 340.0, |ui| pick(ui, g, &GROUNDS, &mut look.ground));
+            }
+        });
+        section(ui, g, "Loading spinner", |ui| {
+            let picked = look.loader.min(loader::NAMES.len() - 1);
+            if let Some(i) = tiles(ui, g, &loader::NAMES, picked, 150.0, 112.0, |ui, i, r| loader::paint(ui, i, Rect::from_center_size(r.center(), vec2(48.0, 48.0)), g.dark)) {
+                look.loader = i;
+            }
+        });
+    }
+
+    pub(super) fn glow_settings(&mut self, ui: &mut Ui, g: &Glass) {
+        section(ui, g, "Glow", |ui| {
+            setting(ui, g, "Glow from cards", "The window takes the colours of the video under the pointer", 60.0, |ui| {
+                g.switch(ui, &mut self.settings.card_glow, "Glow from cards");
+            });
+            setting(ui, g, "Search glow", "The window's edges and the letters light up while you search", 60.0, |ui| {
+                g.switch(ui, &mut self.settings.search_glow, "Search glow");
+            });
+            setting(ui, g, "Ambient mode", "The colours of the video spread round the player", 60.0, |ui| {
+                g.switch(ui, &mut self.settings.ambient, "Ambient mode");
+            });
+            if self.settings.ambient {
+                setting(ui, g, "Glow speed", "How closely it follows the video", 330.0, |ui| {
+                    if let Some(i) = g.track(ui, &super::AMBIENT.map(|(n, _)| n), self.settings.ambient_speed) {
+                        self.settings.ambient_speed = i;
+                    }
+                });
+            }
+        });
+        section(ui, g, "Motion", |ui| {
+            setting(ui, g, "Preview on hover", "A video plays in its card, without sound, while the pointer rests on it", 60.0, |ui| {
+                g.switch(ui, &mut self.settings.preview, "Preview on hover");
+            });
+            setting(ui, g, "Less motion", "Things appear at once, and the spinner stands still", 48.0, |ui| {
+                g.switch(ui, &mut self.settings.look.still, "Less motion");
+            });
+        });
+    }
+
+    /// What lies over the video.
+    pub(super) fn player_settings(&mut self, ui: &mut Ui, g: &Glass) {
+        let look = &mut self.settings.look;
+        section(ui, g, "Over the video", |ui| {
+            setting(ui, g, "Buttons", "What is behind them", 370.0, |ui| pick(ui, g, &["Frosted", "See-through", "Solid", "Minimal"], &mut look.frost));
+            if look.frost == 0 {
+                setting(ui, g, "Blur", "How much the frost hides of the picture", 230.0, |ui| slider(ui, g, &mut look.blur, 4..=20, "", "Blur"));
+            }
+            setting(ui, g, "Size of the mini player", "", 230.0, |ui| slider(ui, g, &mut look.mini, MINI, "%", "Mini player's size"));
+        });
+        section(ui, g, "Seek bar", |ui| {
+            setting(ui, g, "Colour", "The part already played", 230.0, |ui| {
                 let mut own = usize::from(look.seek.is_some());
-                pick(ui, &g, &["The app's colour", "Its own"], &mut own);
+                pick(ui, g, &["The app's colour", "Its own"], &mut own);
                 look.seek = (own == 1).then(|| look.seek.unwrap_or(glass::DEFAULT_ACCENT));
             });
             if look.seek.is_some()
-                && let Some(rgb) = ui.push_id("seek", |ui| swatches(ui, &g, look.seek)).inner
+                && let Some(rgb) = ui.push_id("seek", |ui| swatches(ui, g, look.seek)).inner
             {
                 look.seek = Some(rgb);
             }
             let file = std::path::Path::new(&look.thumb_file).file_name().map(|n| n.to_string_lossy().into_owned());
-            setting(ui, &g, "Seek bar thumb", "Yours is a PNG, JPEG or WebP picture, which can be dropped here too", 0.0, |_| {});
+            setting(ui, g, "Seek bar thumb", "Yours is a PNG, JPEG or WebP picture, which can be dropped here too", 0.0, |_| {});
             let picked = look.thumb.min(seekhead::THUMBS.len() - 1);
             let picked = ui.push_id("thumb", |ui| {
-                tiles(ui, &g, &seekhead::THUMBS, picked, 150.0, 84.0, |ui, thumb, r| {
+                tiles(ui, g, &seekhead::THUMBS, picked, 150.0, 84.0, |ui, thumb, r| {
                     let bar = Rect::from_center_size(r.center(), vec2(r.width() - 36.0, 4.0));
                     let head = pos2(bar.left() + bar.width() * 0.62, bar.center().y);
                     ui.painter().rect_filled(bar, 2.0, g.hov);
@@ -271,25 +332,25 @@ impl App {
                 })
             });
             match picked.inner {
-                Some(seekhead::PICTURE) if file.is_none() => browse_picture = true,
+                Some(seekhead::PICTURE) if file.is_none() => browse_file(ui.ctx().clone(), true),
                 Some(i) => look.thumb = i,
                 None => {}
             }
             if look.thumb == seekhead::PICTURE && cfg!(windows) {
-                setting(ui, &g, "Picture", &file.unwrap_or_default(), 130.0, |ui| browse_picture |= g.tonal(ui, None, "Choose…").clicked());
+                setting(ui, g, "Picture", &file.unwrap_or_default(), 130.0, |ui| {
+                    if g.tonal(ui, None, "Choose…").clicked() {
+                        browse_file(ui.ctx().clone(), true);
+                    }
+                });
             }
-            setting(ui, &g, "Seek bar glow", "A soft light where the played part ends", 48.0, |ui| {
+            setting(ui, g, "Seek bar glow", "A soft light where the played part ends", 48.0, |ui| {
                 g.switch(ui, &mut look.seek_glow, "Seek bar glow");
             });
         });
+    }
 
-        section(ui, &g, "Start over", |ui| {
-            setting(ui, &g, "Reset look to default", "Theme, colours, sizes, font, player, spinner and icon", 130.0, |ui| self.reset_look(ui, &g));
-        });
-
-        if browse || browse_picture {
-            browse_file(ui.ctx().clone(), browse_picture);
-        }
+    /// Takes a font or a picture that was dropped or chosen, and puts a look changed since `was` to use.
+    pub(super) fn look_changed(&mut self, ui: &mut Ui, was: &Look) {
         let dropped = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path()).find(|p| p.extension().is_some_and(|e| ["ttf", "otf", "png", "jpg", "jpeg", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x)))).map(|p| p.to_string_lossy().into_owned()));
         if let Some(file) = dropped.or_else(|| PICKED.lock().unwrap().take()) {
             // One that isn't a font changes nothing.
@@ -302,7 +363,7 @@ impl App {
                 Err(e) => self.say(e),
             }
         }
-        if self.settings.look != was {
+        if self.settings.look != *was {
             self.apply_look();
             if (self.settings.look.font, &self.settings.look.font_file) != (was.font, &was.font_file) {
                 self.apply_fonts();
@@ -395,7 +456,7 @@ fn slider(ui: &mut Ui, g: &Glass, value: &mut u8, range: std::ops::RangeInclusiv
     if resp.has_focus() {
         p.circle_stroke(pos2(x, track.center().y), 12.0, Stroke::new(2.0, g.text));
     }
-    resp.widget_info(|| WidgetInfo::slider(true, v as f64, name));
+    resp.widget_info(|| WidgetInfo::slider(true, v as f64, tr(name)));
     resp.on_hover_cursor(CursorIcon::PointingHand);
     ui.label(RichText::new(format!("{v}{unit}")).font(glass::semibold(14.0)).color(g.weak));
 }
@@ -412,8 +473,8 @@ pub(super) fn swatches(ui: &mut Ui, g: &Glass, picked: Option<[u8; 3]>) -> Optio
             if on {
                 ui.painter().circle_stroke(rect.center(), 15.0, Stroke::new(2.0, g.text));
             }
-            resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, name));
-            (rect.center(), resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name))
+            resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, tr(name)));
+            (rect.center(), resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr(name)))
         };
         for (rgb, name) in glass::SWATCHES.into_iter().zip(SWATCH_NAMES) {
             let (c, resp) = dot(ui, picked == Some(rgb), name);
@@ -485,7 +546,7 @@ fn tiles(ui: &mut Ui, g: &Glass, names: &[&str], picked: usize, min: f32, h: f32
         let tile = Rect::from_min_size(all.min + vec2((i % cols) as f32 * (w + SPACE), (i / cols) as f32 * (h + SPACE)), vec2(w, h));
         let on = i == picked;
         let resp = ui.interact(tile, ui.scope_id().with(("tile", *name)), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *name));
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, tr(name)));
         let (p, r) = (ui.painter(), glass::radius());
         p.rect_filled(tile, r, g.surf);
         g.state(p, tile, r, g.text, &resp);
@@ -493,7 +554,7 @@ fn tiles(ui: &mut Ui, g: &Glass, names: &[&str], picked: usize, min: f32, h: f32
             p.rect_stroke(tile, r, Stroke::new(2.0, g.text), StrokeKind::Inside);
         }
         paint(ui, i, tile.with_max_y(tile.bottom() - 26.0).translate(vec2(0.0, 3.0)));
-        p.text(pos2(tile.center().x, tile.bottom() - 17.0), Align2::CENTER_CENTER, *name, FontId::proportional(12.5), if on { g.text } else { g.weak });
+        p.text(pos2(tile.center().x, tile.bottom() - 17.0), Align2::CENTER_CENTER, tr(name), FontId::proportional(12.5), if on { g.text } else { g.weak });
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
             out = Some(i);
         }

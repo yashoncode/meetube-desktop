@@ -6,6 +6,7 @@
 use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::lang::tr;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shadow, Stroke, StrokeKind, TextStyle, Theme, Ui, WidgetInfo, Role, pos2, vec2};
 
 /// MeeTube red.
@@ -145,6 +146,7 @@ icons! {
     DISLIKE "dislike"
     DISLIKE_FILL "dislike_fill"
     DOWN "down"
+    DOWNLOAD "download"
     EXPAND "expand"
     FILTER "filter"
     FORWARD "forward"
@@ -152,8 +154,11 @@ icons! {
     FULLSCREEN_EXIT "fullscreen_exit"
     HEART "heart"
     HISTORY "history"
+    GLOW "glow"
     HOME "home"
     HOME_FILL "home_fill"
+    INFO "info"
+    LANGUAGE "language"
     LIKE "like"
     LIKE_FILL "like_fill"
     MIC "mic"
@@ -161,7 +166,9 @@ icons! {
     MORE "more"
     MUTE "mute"
     NEXT "next"
+    PALETTE "palette"
     PAUSE "pause"
+    PHONE "phone"
     PIN "pin"
     PLAY "play"
     PLAYLIST "playlist"
@@ -170,6 +177,7 @@ icons! {
     SEARCH "search"
     SETTINGS "settings"
     SHARE "share"
+    SHAPES "shapes"
     SHORTS "shorts"
     SHORTS_FILL "shorts_fill"
     SHUFFLE "shuffle"
@@ -499,6 +507,7 @@ impl Glass {
 
     /// A round icon button; `on` gives it a surface. `tip` names it.
     pub fn icon_button(&self, ui: &mut Ui, icon: Icon, size: f32, on: bool, tip: &str) -> Response {
+        let tip = tr(tip);
         let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
         if on {
             // Not a rounded rectangle: at some places those show a seam.
@@ -525,6 +534,7 @@ impl Glass {
 
     /// A quiet button.
     pub fn tonal(&self, ui: &mut Ui, icon: Option<Icon>, label: &str) -> Response {
+        let label = tr(label);
         let w = ui.painter().layout_no_wrap(label.to_owned(), semibold(14.0), self.text).size().x + if icon.is_some() { 28.0 } else { 0.0 } + 36.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
         self.button_at(ui, rect, &resp, icon, label, self.surf, self.text, CornerRadius::same(22));
@@ -533,6 +543,7 @@ impl Glass {
 
     /// The one button on a page that matters most.
     pub fn main(&self, ui: &mut Ui, label: &str) -> Response {
+        let label = tr(label);
         let w = ui.painter().layout_no_wrap(label.to_owned(), semibold(14.0), self.text).size().x + 36.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
         self.button_at(ui, rect, &resp, None, label, self.text, self.base, CornerRadius::same(22));
@@ -541,6 +552,7 @@ impl Glass {
 
     /// The page's main button, on the accent.
     pub fn filled(&self, ui: &mut Ui, icon: Icon, label: &str) -> Response {
+        let label = tr(label);
         let w = ui.painter().layout_no_wrap(label.to_owned(), semibold(14.0), INK).size().x + 28.0 + 36.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
         self.button_at(ui, rect, &resp, Some(icon), label, self.accent, INK, CornerRadius::same(22));
@@ -559,7 +571,7 @@ impl Glass {
         let (left, right) = rect.split_left_right_at_x(rect.left() + ws[0]);
         let corners = [CornerRadius { nw: 22, sw: 22, ne: 0, se: 0 }, CornerRadius { nw: 0, sw: 0, ne: 22, se: 22 }];
         let out = [0, 1].map(|i| {
-            let (icon, label, tip) = items[i];
+            let (icon, label, tip) = (items[i].0, items[i].1, tr(items[i].2));
             let half = [left, right][i];
             let resp = ui.interact(half, ui.scope_id().with(("connected", i)), Sense::click());
             self.button_at(ui, half, &resp, Some(icon), label, self.surf, self.text, corners[i]);
@@ -586,13 +598,13 @@ impl Glass {
         let knob = pos2(egui::lerp(rect.left() + 14.0..=rect.right() - 14.0, t), rect.center().y);
         p.circle_filled(knob, egui::lerp(7.0..=10.0, t), if *on { INK } else { self.weak });
         let on = *on;
-        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, label));
+        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, tr(label)));
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
     /// Options side by side, the picked one on a pill. The one picked, when it changes.
     pub fn track(&self, ui: &mut Ui, options: &[&str], picked: usize) -> Option<usize> {
-        let ws: Vec<f32> = options.iter().map(|o| ui.painter().layout_no_wrap((*o).to_owned(), semibold(14.0), self.text).size().x + 28.0).collect();
+        let ws: Vec<f32> = options.iter().map(|o| ui.painter().layout_no_wrap(tr(o).to_owned(), semibold(14.0), self.text).size().x + 28.0).collect();
         let (rect, _) = ui.allocate_exact_size(vec2(ws.iter().sum::<f32>(), 36.0), Sense::hover());
         let mut x = rect.left();
         let mut out = None;
@@ -605,8 +617,8 @@ impl Glass {
             }
             let ink = if on || resp.hovered() { self.text } else { self.weak };
             self.state(ui.painter(), seg, 18.0, ink, &resp);
-            ui.painter().text(seg.center(), egui::Align2::CENTER_CENTER, options[i], semibold(14.0), ink);
-            resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, options[i]));
+            ui.painter().text(seg.center(), egui::Align2::CENTER_CENTER, tr(options[i]), semibold(14.0), ink);
+            resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, tr(options[i])));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
                 out = Some(i);
             }
@@ -618,7 +630,7 @@ impl Glass {
 
 /// A click target's name for screen readers, and the hand over it.
 pub fn named(resp: Response, name: &str) -> Response {
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr(name)));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

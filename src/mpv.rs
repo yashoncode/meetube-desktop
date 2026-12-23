@@ -20,6 +20,7 @@ const FORMAT_STRING: c_int = 1;
 const FORMAT_FLAG: c_int = 3;
 const FORMAT_DOUBLE: c_int = 5;
 const EVENT_NONE: c_int = 0;
+const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_END_FILE: c_int = 7;
 const EVENT_FILE_LOADED: c_int = 8;
 const END_FILE_EOF: c_int = 0;
@@ -538,21 +539,39 @@ impl Drop for Player {
 /// Runs the file `from` through the filters `af` into the WAV `to`, as fast as it goes, unheard.
 #[cfg(test)]
 pub fn process(af: &str, from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    run(&[("vo", "null"), ("ao", "pcm"), ("ao-pcm-file", &to.to_string_lossy()), ("audio-format", "float"), ("af", af)], from)
+}
+
+/// Makes the MP3 `to` of the sound in `from`, of `kbps` kilobits a second, with `title` in it.
+pub fn to_mp3(title: &str, kbps: u32, from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    let title = format!("title=%{}%{title}", title.len());
+    run(&[("o", &to.to_string_lossy()), ("of", "mp3"), ("oac", "libmp3lame"), ("oacopts", &format!("b={kbps}k")), ("vid", "no"), ("ocopy-metadata", "no"), ("oset-metadata", &title)], from)?;
+    // Without the encoder there is no word of it, and no sound.
+    if std::fs::metadata(to).is_ok_and(|m| m.len() > 1000) { Ok(()) } else { Err("the MP3 couldn't be made".into()) }
+}
+
+/// Plays `from` to its end in a player of its own, set up with `options`.
+fn run(options: &[(&str, &str)], from: &std::path::Path) -> Result<(), String> {
     let api = API.get_or_init(|| Api::load().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)?;
     // SAFETY: as in `Player::new`: options, then initialize, then commands, on a handle of its own.
     unsafe {
         let mpv = (api.create)();
-        for (k, v) in [("vo", "null"), ("ao", "pcm"), ("ao-pcm-file", &to.to_string_lossy()), ("audio-format", "float"), ("idle", "yes"), ("af", af)] {
+        for (k, v) in options.iter().chain(&[("idle", "yes")]) {
             if (api.set_option_string)(mpv, cstr(k).as_ptr(), cstr(v).as_ptr()) < 0 {
+                (api.terminate_destroy)(mpv);
                 return Err(format!("{k}={v}"));
             }
         }
-        (api.initialize)(mpv);
+        let code = (api.initialize)(mpv);
+        if code < 0 {
+            (api.terminate_destroy)(mpv);
+            return Err(error(api, code));
+        }
         let (load, file) = (cstr("loadfile"), cstr(&from.to_string_lossy()));
         (api.command)(mpv, [load.as_ptr(), file.as_ptr(), null()].as_mut_ptr());
         loop {
-            let e = &*(api.wait_event)(mpv, 20.0);
-            if e.id == EVENT_END_FILE || e.id == EVENT_NONE {
+            let e = &*(api.wait_event)(mpv, -1.0);
+            if e.id == EVENT_END_FILE || e.id == EVENT_SHUTDOWN {
                 let ok = e.id == EVENT_END_FILE && (*(e.data as *const EndFile)).reason == END_FILE_EOF;
                 (api.terminate_destroy)(mpv);
                 return if ok { Ok(()) } else { Err("it didn't play".into()) };

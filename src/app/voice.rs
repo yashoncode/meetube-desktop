@@ -113,10 +113,10 @@ impl App {
         let (left, wide) = (x + 76.0, w - 96.0);
         let text = |s: String, font: FontId, color: Color32| ui.painter().layout(s, font, color, wide);
         let (head, body) = match error {
-            Some(e) => (text("Voice search".into(), glass::semibold(15.0), g.text), text(e.text().into(), FontId::proportional(14.0), g.text)),
+            Some(e) => (text(tr("Voice search").into(), glass::semibold(15.0), g.text), text(tr(e.text()).into(), FontId::proportional(14.0), g.text)),
             None => {
-                let head = text("Listening…".into(), glass::semibold(15.0), g.text);
-                let hint = if self.voice.words.is_empty() { "Say what to search for" } else { &self.voice.words };
+                let head = text(tr("Listening…").into(), glass::semibold(15.0), g.text);
+                let hint = if self.voice.words.is_empty() { tr("Say what to search for") } else { &self.voice.words };
                 let color = if self.voice.words.is_empty() { g.weak } else { g.text };
                 let mut body = text(hint.into(), FontId::proportional(16.0), color);
                 // The latest words are the ones to see.
