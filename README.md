@@ -9,6 +9,7 @@
 <a href="#which-file-do-i-pick"><img src="https://img.shields.io/badge/Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-24292f?style=for-the-badge" height="22" alt="For Windows, Linux and macOS"></a>
 <a href="https://ko-fi.com/yashwynth"><img src="https://img.shields.io/badge/Ko--fi-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white" height="22" alt="Support on Ko-fi"></a>
 <a href="https://buymeacoffee.com/yashwynth"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=000000" height="22" alt="Buy me a coffee"></a>
+<a href="https://boosty.to/yashwynth/"><img src="https://img.shields.io/badge/Boosty-F15F2C?style=for-the-badge&logo=boosty&logoColor=white" height="22" alt="Support on Boosty"></a>
 </p>
 
 <p align="center"><a href="https://github.com/yashoncode/meetube">Android phones</a> &nbsp;·&nbsp; <a href="https://github.com/yashoncode/meetube-tv">Android TV</a> &nbsp;·&nbsp; <a href="https://t.me/meetubecommunity">Telegram</a> &nbsp;·&nbsp; <a href="#every-feature">Every feature</a> &nbsp;·&nbsp; <a href="#support-meetube">Support</a></p>
@@ -191,6 +192,6 @@ Created by [Yashwanth](https://github.com/yashoncode). The approach, and MeeTune
 <a href="https://ko-fi.com/yashwynth"><img src="https://raw.githubusercontent.com/yashoncode/meetube/HEAD/.github/assets/meetube/readme/tea.webp" height="52" alt="Buy me a tea on Ko-fi"></a>
 </p>
 
-<p align="center">No money? A star or a share helps just as much. Thank you.<br><sub>In India? UPI: <code>yashwynth@slc</code> or <a href="https://github.com/yashoncode/meetube/blob/HEAD/.github/assets/meetube/upi-qr.jpeg">scan the QR</a>.</sub></p>
+<p align="center">No money? A star or a share helps just as much. Thank you.<br><sub>In India? UPI: <code>yashwynth@slc</code> or <a href="https://github.com/yashoncode/meetube/blob/HEAD/.github/assets/meetube/upi-qr.jpeg">scan the QR</a>.</sub><br><sub>In Russia? Use <a href="https://boosty.to/yashwynth/">Boosty</a>. Из России можно поддержать на <a href="https://boosty.to/yashwynth/">Boosty</a>.</sub></p>
 
 <p align="center"><sub>Not affiliated with, or endorsed by, YouTube or Google. <a href="LICENSE">GPLv3</a> © 2026 yashoncode. <a href="THIRD_PARTY.md">Other notices</a>.</sub></p>
