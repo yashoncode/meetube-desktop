@@ -284,6 +284,7 @@ impl App {
 /// of a second. egui's own way is 40 of them at a jerk.
 #[derive(Default)]
 pub(super) struct Glide {
+    pub(super) touchpad: super::touchpad::Touchpad,
     left: egui::Vec2,
     speed: egui::Vec2,
     modifiers: egui::Modifiers,
@@ -298,6 +299,14 @@ impl Glide {
         const NOTCH: f32 = 100.0;
         const WHEEL: f32 = 18.0;
         const TOUCHPAD: f32 = 45.0;
+        let now = input.time.unwrap_or(self.at + input.predicted_dt as f64);
+        if !input.focused {
+            self.touchpad = Default::default();
+        } else if let Some(more) = self.touchpad.step(input, now) {
+            (self.left, self.speed) = Default::default();
+            self.at = now;
+            return more;
+        }
         let still = self.left == egui::Vec2::ZERO;
         input.events.retain(|e| {
             let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, modifiers, .. } = e else { return true };
@@ -314,7 +323,6 @@ impl Glide {
             self.left += *delta * NOTCH;
             false
         });
-        let now = input.time.unwrap_or(self.at + input.predicted_dt as f64);
         // Whole frames of the screen: the clock wavers around them, and that would show.
         let frame = input.predicted_dt;
         let dt = if still { frame } else { ((now - self.at) as f32 / frame).round().max(1.0) * frame }.min(0.05);

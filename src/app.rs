@@ -38,6 +38,7 @@ mod remote;
 mod seekhead;
 mod shorts;
 mod sound;
+mod touchpad;
 mod typing;
 #[cfg(windows)]
 mod voice;
@@ -1384,7 +1385,9 @@ impl eframe::App for App {
         self.voice_esc(input);
         // egui takes every screen for one of 60 Hz: what moves would begin with a jump on a faster one.
         input.predicted_dt = 1.0 / self.hz;
-        if !matches!(self.pages.last(), Some(Page::Short(_))) && ctx.global_style().scroll_animation.duration.max > 0.0 && self.glide.step(input) {
+        if matches!(self.pages.last(), Some(Page::Short(_))) || ctx.global_style().scroll_animation.duration.max == 0.0 {
+            self.glide.touchpad = Default::default();
+        } else if self.glide.step(input) {
             ctx.request_repaint();
         }
     }
