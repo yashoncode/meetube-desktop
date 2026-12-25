@@ -26,14 +26,14 @@ pub fn init(dir: Option<&Path>) {
     std::panic::set_hook(Box::new(|info| {
         log::error!("{info}");
         if std::thread::current().name() == Some("main") {
-            fatal("MeeTube ran into a bug and has to close. Your history and settings are kept.");
+            fatal(crate::lang::tr("MeeTube ran into a bug and has to close. Your history and settings are kept."));
         }
     }));
 }
 
 /// Says why the app can't go on, and where the log is.
 pub fn fatal(why: &str) {
-    let text = LOG.get().map_or(why.to_owned(), |p| format!("{why}\n\nWhat happened is in\n{}", p.display()));
+    let text = LOG.get().map_or(why.to_owned(), |p| format!("{why}\n\n{}\n{}", crate::lang::tr("What happened is in"), p.display()));
     // From a thread of its own: the box's message loop must not call into this one's window.
     #[cfg(windows)]
     let _ = std::thread::spawn(move || {

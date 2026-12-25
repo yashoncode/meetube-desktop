@@ -110,7 +110,7 @@ impl App {
         if let Err(e) = glass::fonts(&self.ctx, look.font, &look.font_file) {
             log::warn!("{}: {e}", look.font_file);
             self.settings.look.font = 0;
-            self.say(trf!("{}. The app's own font is back.", e));
+            self.say(trf!("{}. The app's own font is back.", tr(e)));
         }
     }
 
@@ -401,8 +401,8 @@ fn browse_file(ctx: egui::Context, picture: bool) {
     std::thread::spawn(move || {
         use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OPENFILENAMEW};
         let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-        let (filter, title) = if picture { ("Pictures (PNG, JPEG, WebP)\0*.png;*.jpg;*.jpeg;*.webp\0\0", "Choose a picture\0") } else { ("Fonts (TTF, OTF)\0*.ttf;*.otf\0\0", "Choose a font\0") };
-        let (filter, title, mut file) = (wide(filter), wide(title), vec![0u16; 1024]);
+        let (filter, title) = if picture { (format!("{}\0*.png;*.jpg;*.jpeg;*.webp\0\0", tr("Pictures (PNG, JPEG, WebP)")), format!("{}\0", tr("Choose a picture"))) } else { (format!("{}\0*.ttf;*.otf\0\0", tr("Fonts (TTF, OTF)")), format!("{}\0", tr("Choose a font"))) };
+        let (filter, title, mut file) = (wide(&filter), wide(&title), vec![0u16; 1024]);
         let mut ask = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
             lpstrFilter: filter.as_ptr(),
@@ -424,14 +424,14 @@ fn browse_file(ctx: egui::Context, picture: bool) {
 }
 
 /// `Glass::track` that sets `at`.
-fn pick(ui: &mut Ui, g: &Glass, options: &[&str], at: &mut usize) {
+pub(super) fn pick(ui: &mut Ui, g: &Glass, options: &[&str], at: &mut usize) {
     if let Some(i) = g.track(ui, options, (*at).min(options.len() - 1)) {
         *at = i;
     }
 }
 
 /// A slider with its number on the left.
-fn slider(ui: &mut Ui, g: &Glass, value: &mut u8, range: std::ops::RangeInclusive<u8>, unit: &str, name: &str) {
+pub(super) fn slider(ui: &mut Ui, g: &Glass, value: &mut u8, range: std::ops::RangeInclusive<u8>, unit: &str, name: &str) {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(170.0, 36.0), Sense::click_and_drag());
     let (lo, hi) = (*range.start() as f32, *range.end() as f32);
     let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 20.0, 4.0));
@@ -534,7 +534,7 @@ fn parse_hex(s: &str) -> Option<[u8; 3]> {
 
 /// A tile for each of `names`, at least `min` wide and `h` high: what `paint` draws, the name
 /// under it. The one picked, when it changes.
-fn tiles(ui: &mut Ui, g: &Glass, names: &[&str], picked: usize, min: f32, h: f32, paint: impl Fn(&Ui, usize, Rect)) -> Option<usize> {
+pub(super) fn tiles(ui: &mut Ui, g: &Glass, names: &[&str], picked: usize, min: f32, h: f32, paint: impl Fn(&Ui, usize, Rect)) -> Option<usize> {
     const SPACE: f32 = 8.0;
     let room = ui.available_width();
     let cols = ((room + SPACE) / (min + SPACE)).floor().max(1.0);

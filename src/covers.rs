@@ -229,7 +229,7 @@ fn soft(img: &RgbaImage, bars: bool) -> ColorImage {
 
 /// An avatar's or banner's address for `px` pixels wide: they come in any size.
 pub fn sized(url: &str, px: f32) -> String {
-    let Some(at) = url.find("=s").or_else(|| url.find("=w")).filter(|_| url.starts_with("https://yt3.")) else { return url.to_owned() };
+    let Some(at) = url.find("=s").or_else(|| url.find("=w")).filter(|_| url.starts_with("https://yt3.") || url.starts_with("https://lh3.")) else { return url.to_owned() };
     let (head, tail) = url.split_at(at + 2);
     // Few steps, so one size serves many places.
     let step = [48, 88, 176, 360, 720, 1138, 1707].into_iter().find(|s| *s as f32 >= px).unwrap_or(2560);

@@ -148,7 +148,7 @@ impl App {
 
     pub(super) fn changed(&mut self, video: &str, done: anyhow::Result<()>) {
         if let Err(e) = done {
-            self.say(trf!("That didn't reach YouTube: {}", format!("{:#}", e)));
+            self.say(trf!("That didn't reach YouTube: {}", tr(&format!("{:#}", e))));
             self.watches.remove(video);
             if self.signed_in() {
                 self.load_account();
@@ -228,7 +228,7 @@ impl App {
             }
             Ok(None) if asked => self.say("This is the newest version."),
             Ok(None) => {}
-            Err(e) if asked => self.say(trf!("Couldn't look for updates: {}", format!("{:#}", e))),
+            Err(e) if asked => self.say(trf!("Couldn't look for updates: {}", tr(&format!("{:#}", e)))),
             Err(e) => log::warn!("updates: {e:#}"),
         }
     }
@@ -239,7 +239,7 @@ impl App {
             Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
                 self.updating = false;
-                self.say(trf!("The update didn't work: {}", format!("{:#}", e)));
+                self.say(trf!("The update didn't work: {}", tr(&format!("{:#}", e))));
             }
         }
     }

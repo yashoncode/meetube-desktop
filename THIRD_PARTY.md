@@ -9,7 +9,7 @@ own licences:
 | [Vulkan loader](https://github.com/KhronosGroup/Vulkan-Loader), LunarG's build | Apache 2.0 and MIT | `vulkan-1.dll` in the Windows downloads, text in `licenses/vulkan-loader.txt`. Not in this repository. |
 | [Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk) | SIL Open Font License 1.1, [text](assets/fonts/OFL.txt) | `assets/fonts`, inside the exe |
 | egui's fallback fonts (Ubuntu Light, Noto Emoji, emoji-icon-font, Hack) | Ubuntu Font Licence 1.0, OFL 1.1, MIT, and Hack's own (MIT and Bitstream Vera) | In the `epaint_default_fonts` crate, inside the exe |
-| Google's [Material Icons](https://github.com/google/material-design-icons) | Apache 2.0 | `bookmark`, `bookmark_fill`, `cc`, `cc_off`, `close`, `dislike`, `fullscreen`, `fullscreen_exit`, `like`, `more`, `mute`, `search`, `settings` and `volume` in `assets/icons`, inside the exe |
+| Google's [Material Icons](https://github.com/google/material-design-icons) | Apache 2.0 | `bookmark`, `bookmark_fill`, `cc`, `cc_off`, `close`, `dislike`, `explore`, `fullscreen`, `fullscreen_exit`, `heart_line`, `library`, `like`, `lyrics`, `meetune`, `more`, `mute`, `queue`, `repeat`, `repeat_one`, `search`, `settings` and `volume` in `assets/icons`, inside the exe |
 | The other icons | From the MeeTube phone app or drawn for this one. Where `home`, `home_fill` and `history` came from before that is not on record. | `assets/icons`, inside the exe |
 | [MIT KEMAR HRTF measurements](https://sound.media.mit.edu/resources/KEMAR.html) (compact set) | © 1994 MIT Media Laboratory, Bill Gardner and Keith Martin; free to use with credit | `assets/kemar.txt`, derived from it for Spatial sound, inside the exe |
 | [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone profiles | MIT | Not included: fetched when you pick your headphones |
@@ -41,4 +41,5 @@ and IINA's repository for how they are built.
 
 SponsorBlock's data is [CC BY-NC-SA 4.0](https://github.com/ajayyy/SponsorBlock/wiki/Database-and-API-License),
 from [sponsor.ajay.app](https://sponsor.ajay.app). Dislike counts come from
-[Return YouTube Dislike](https://returnyoutubedislike.com).
+[Return YouTube Dislike](https://returnyoutubedislike.com). MeeTune's lyrics come from
+[LRCLIB](https://lrclib.net).

@@ -42,6 +42,11 @@ pub fn speak(code: &str) {
     NOW.store(i.unwrap_or(usize::MAX), Relaxed);
 }
 
+/// The language spoken now, as YouTube names it too.
+pub fn hl() -> &'static str {
+    LANGUAGES.get(NOW.load(Relaxed)).map_or("en", |l| l.0)
+}
+
 /// The place of a locale such as "pt-PT" or "zh-Hant-HK"; past the end for English.
 fn find(locale: &str) -> Option<usize> {
     let l = locale.split(['.', '@']).next()?.replace('_', "-").to_lowercase();

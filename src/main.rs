@@ -19,6 +19,7 @@ mod update;
 mod voice;
 mod yt;
 mod yt_browse;
+mod yt_music;
 mod yt_player;
 mod yt_shorts;
 mod yt_watch;
@@ -68,7 +69,9 @@ fn main() {
     );
     if let Err(e) = run {
         log::error!("no window: {e}");
-        report::fatal(&format!("MeeTube couldn't open its window. It draws with OpenGL, which the graphics driver has to offer: updating the driver usually helps.\n\n{e}"));
+        // The settings, with the language picked, come with the window.
+        lang::speak("");
+        report::fatal(&format!("{}\n\n{e}", lang::tr("MeeTube couldn't open its window. It draws with OpenGL, which the graphics driver has to offer: updating the driver usually helps.")));
         std::process::exit(1);
     }
 }

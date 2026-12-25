@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::session::{ORIGIN, Session};
 
-const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+pub(crate) const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const WEB_VERSION: &str = "2.20261101.00.00";
 pub const VISION_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 /// One of YouTube's own apps, as `player` is asked in its name.
@@ -242,7 +242,7 @@ pub struct Yt {
 
 /// Sends `req`, once more if it's turned away: YouTube now and then answers 403 to what it accepts a moment later.
 /// Not a comment that met a server error: it could be there twice.
-async fn send(req: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
+pub(crate) async fn send(req: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
     let again = req.try_clone();
     let writes = req.try_clone().and_then(|r| r.build().ok()).is_some_and(|r| r.url().path().contains("/comment/create_"));
     let r = req.send().await;
@@ -261,9 +261,9 @@ async fn send(req: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response
 
 /// Whether the connection broke off on the way, so that `endpoint` is to be asked again. The h2 crate ends one after 100
 /// empty frames, which YouTube sends now and then: every connection comes to it, and takes along what is loading.
-fn cut_off(endpoint: &str, e: &anyhow::Error) -> bool {
+pub(crate) fn cut_off(endpoint: &str, e: &anyhow::Error) -> bool {
     // Only what changes nothing: the rest could be done twice.
-    let reads = ["browse", "next", "search", "player", "visitor_id", "reel/", "account/", "navigation/", "live_chat/get_"].iter().any(|r| endpoint.starts_with(r));
+    let reads = ["browse", "next", "search", "player", "visitor_id", "reel/", "account/", "navigation/", "live_chat/get_", "music/get_search"].iter().any(|r| endpoint.starts_with(r));
     let cut = reads && e.downcast_ref::<reqwest::Error>().is_some_and(|e| !e.is_timeout() && (e.is_body() || e.is_decode() || e.is_request()));
     if cut {
         log::info!("{endpoint}: cut off, asked again");
@@ -338,9 +338,19 @@ impl Yt {
 
     pub(crate) async fn web(&self, endpoint: &str, mut body: Value) -> anyhow::Result<Value> {
         if self.session.signed_in() {
-            let answer = self.ask(endpoint, body).await?;
+            let answer = self.ask(endpoint, body.clone()).await?;
             if answer.as_ref().is_none_or(logged_out) {
                 self.refused(endpoint).await;
+                // After hours closed the session has run out, and is renewed while the first pages load:
+                // what came before that is a stranger's, and their Home is empty.
+                drop(self.renewed.lock().await);
+                if self.session.signed_in()
+                    && let Ok(Some(r)) = self.ask(endpoint, body).await
+                    && !logged_out(&r)
+                {
+                    self.proven.store(true, Ordering::Relaxed);
+                    return Ok(r);
+                }
             } else {
                 self.proven.store(true, Ordering::Relaxed);
             }
@@ -363,7 +373,7 @@ impl Yt {
     async fn ask_once(&self, endpoint: &str, body: &Value, visitor: &str) -> anyhow::Result<Option<Value>> {
         let (cookies, authorization) = self.session.headers().ok_or_else(|| anyhow::anyhow!("signed out"))?;
         let req = self.http.post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false")).header("X-Youtube-Client-Name", "1").header("X-Youtube-Client-Version", WEB_VERSION).header("X-Goog-Visitor-Id", visitor).json(body);
-        let r = self.signed(req, &cookies, &authorization).await?;
+        let r = self.signed(req, ORIGIN, &cookies, &authorization).await?;
         if r.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Ok(None);
         }
@@ -448,9 +458,9 @@ impl Yt {
         Ok(names.iter().any(|n| n.ends_with("PSIDTS")))
     }
 
-    /// Sends `req`, which must be to youtube.com, as the account.
-    async fn signed(&self, req: reqwest::RequestBuilder, cookies: &str, authorization: &str) -> anyhow::Result<reqwest::Response> {
-        let r = req.header("User-Agent", WEB_UA).header("Origin", ORIGIN).header("X-Origin", ORIGIN).header("Referer", format!("{ORIGIN}/")).header("X-Goog-AuthUser", "0").header("Cookie", cookies).header("Authorization", authorization).timeout(Duration::from_secs(10));
+    /// Sends `req`, which must be to youtube.com, as the account, from a page of `origin`.
+    pub(crate) async fn signed(&self, req: reqwest::RequestBuilder, origin: &str, cookies: &str, authorization: &str) -> anyhow::Result<reqwest::Response> {
+        let r = req.header("User-Agent", WEB_UA).header("Origin", origin).header("X-Origin", origin).header("Referer", format!("{origin}/")).header("X-Goog-AuthUser", "0").header("Cookie", cookies).header("Authorization", authorization).timeout(Duration::from_secs(10));
         let r = send(r).await?;
         // A refusal clears cookies the session may still need.
         if r.status() == reqwest::StatusCode::UNAUTHORIZED {
@@ -528,7 +538,7 @@ impl Yt {
         // Given for s.youtube.com; the site itself takes it too, and the session goes nowhere else.
         let query = url.split_once("/api/stats/playback?").map(|(_, q)| q).ok_or_else(|| anyhow::anyhow!("an address of another kind"))?;
         let Some((cookies, authorization)) = self.session.headers() else { return Ok(()) };
-        self.signed(self.http.get(format!("{ORIGIN}/api/stats/playback?{query}&ver=2&cpn={}", nonce())), &cookies, &authorization).await?.error_for_status()?;
+        self.signed(self.http.get(format!("{ORIGIN}/api/stats/playback?{query}&ver=2&cpn={}", nonce())), ORIGIN, &cookies, &authorization).await?.error_for_status()?;
         Ok(())
     }
 
@@ -721,7 +731,7 @@ fn attrs(s: &str) -> HashMap<&str, &str> {
 }
 
 fn web_context(visitor: &str) -> Value {
-    json!({"client": {"clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US", "visitorData": visitor}})
+    json!({"client": {"clientName": "WEB", "clientVersion": WEB_VERSION, "hl": crate::lang::hl(), "gl": "US", "visitorData": visitor}})
 }
 
 /// Every language once, the original first. YouTube lists the dubs before it, and a copy of each
@@ -839,7 +849,7 @@ pub(crate) fn str_at(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
 
-fn logged_out(r: &Value) -> bool {
+pub(crate) fn logged_out(r: &Value) -> bool {
     r["responseContext"]["mainAppWebResponseContext"]["loggedOut"] == true
 }
 
@@ -935,7 +945,7 @@ pub(crate) fn from_lockup(l: &Value) -> Option<Video> {
     let mut length = String::new();
     walk(&l["contentImage"], &mut |k, v| {
         if k == "thumbnailBadgeViewModel" && length.is_empty() {
-            length = str_at(&v["text"]);
+            length = if v["badgeStyle"] == "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" { "LIVE".into() } else { str_at(&v["text"]) };
         }
     });
     Some(Video {

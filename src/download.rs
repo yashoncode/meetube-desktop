@@ -38,6 +38,9 @@ pub struct Progress {
     pub total: AtomicU64,
 }
 
+/// Why there is nothing to fetch.
+pub const NO_FILE: &str = "YouTube has no file of this video to keep";
+
 /// A file that goes when this does, unless it was renamed first.
 struct Temp(PathBuf);
 
@@ -51,12 +54,12 @@ impl Want {
     /// The addresses and sizes of the picture (unless only the sound is kept) and the sound.
     fn parts(&self, s: &Streams) -> anyhow::Result<Vec<(String, u64)>> {
         let a = s.audio(self.track.as_deref(), &self.language, self.dubs);
-        ensure!(a.aac_size > 0, "YouTube has no file of this video to keep");
+        ensure!(a.aac_size > 0, NO_FILE);
         let sound = (a.aac_url.clone(), a.aac_size);
         if self.height == 0 {
             return Ok(vec![sound]);
         }
-        let v = s.keepable(self.height).context("YouTube has no file of this video to keep")?;
+        let v = s.keepable(self.height).context(NO_FILE)?;
         Ok(vec![(v.url.clone(), v.size), sound])
     }
 }
@@ -64,7 +67,7 @@ impl Want {
 /// Fetches `want` into `to`, whose folder is made. Dropped halfway, it leaves nothing behind.
 pub async fn fetch(yt: &Yt, want: &Want, to: &Path, progress: &Progress) -> anyhow::Result<()> {
     let dir = to.parent().context("no folder")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("{} can't be made", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| crate::trf!("{} can't be made", dir.display()))?;
     let parts = want.parts(&yt.streams(&want.id).await?)?;
     progress.done.store(0, Relaxed);
     progress.total.store(parts.iter().map(|p| p.1).sum(), Relaxed);

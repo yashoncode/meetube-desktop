@@ -104,7 +104,7 @@ impl Yt {
 
     /// What YouTube's search field offers for `query`.
     pub async fn suggest(&self, query: &str) -> anyhow::Result<Vec<String>> {
-        let v: Value = self.http.get("https://suggestqueries.google.com/complete/search").query(&[("client", "firefox"), ("ds", "yt"), ("hl", "en"), ("gl", "US"), ("oe", "utf-8"), ("q", query)]).timeout(Duration::from_secs(5)).send().await?.error_for_status()?.json().await?;
+        let v: Value = self.http.get("https://suggestqueries.google.com/complete/search").query(&[("client", "firefox"), ("ds", "yt"), ("hl", crate::lang::hl()), ("gl", "US"), ("oe", "utf-8"), ("q", query)]).timeout(Duration::from_secs(5)).send().await?.error_for_status()?.json().await?;
         Ok(v[1].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect())
     }
 
@@ -113,7 +113,7 @@ impl Yt {
     pub async fn channel(&self, id: &str, params: &str, query: Option<&str>) -> anyhow::Result<Channel> {
         let id = if id.starts_with('@') {
             let r = self.web("navigation/resolve_url", json!({"url": format!("https://www.youtube.com/{id}")})).await?;
-            r["endpoint"]["browseEndpoint"]["browseId"].as_str().ok_or_else(|| anyhow::anyhow!("There is no channel {id}"))?.to_owned()
+            r["endpoint"]["browseEndpoint"]["browseId"].as_str().ok_or_else(|| anyhow::Error::msg(crate::trf!("There is no channel {}", id)))?.to_owned()
         } else {
             id.to_owned()
         };
@@ -207,14 +207,15 @@ fn from_channel(r: &Value) -> Option<Video> {
     let id = r["channelId"].as_str()?.to_owned();
     let title = text(&r["title"]);
     // In search the subscribers are where the videos should be, and the handle in their place.
-    let meta = [text(&r["videoCountText"]), text(&r["subscriberCountText"])].into_iter().find(|s| s.contains("subscriber")).unwrap_or_default();
+    let subscribers = text(&r["subscriberCountText"]);
+    let meta = if subscribers.starts_with('@') { text(&r["videoCountText"]) } else { subscribers };
     Some(Video { kind: Kind::Channel, channel_id: id.clone(), id, channel: title.clone(), title, pic: pic(&r["thumbnail"]["thumbnails"]), meta, ..Default::default() })
 }
 
 fn from_playlist(r: &Value) -> Option<Video> {
     let owner = &r["shortBylineText"]["runs"][0];
     let n = str_at(&r["videoCount"]);
-    Some(Video { kind: Kind::Playlist, id: r["playlistId"].as_str()?.to_owned(), title: text(&r["title"]), channel: str_at(&owner["text"]), channel_id: link_id(owner), pic: pic(&r["thumbnails"][0]["thumbnails"]), length: format!("{n} videos"), ..Default::default() })
+    Some(Video { kind: Kind::Playlist, id: r["playlistId"].as_str()?.to_owned(), title: text(&r["title"]), channel: str_at(&owner["text"]), channel_id: link_id(owner), pic: pic(&r["thumbnails"][0]["thumbnails"]), length: crate::trf!("{} videos", n), ..Default::default() })
 }
 
 fn from_playlist_lockup(l: &Value) -> Option<Video> {
@@ -282,9 +283,11 @@ fn channel(r: &Value, id: String) -> anyhow::Result<Channel> {
         if t["content"].is_object() {
             (content, tab) = (&t["content"], tabs.len());
         }
+        let params = str_at(&t["endpoint"]["browseEndpoint"]["params"]);
+        let name = tab_name(&params).map_or(name, str::to_owned);
         // Posts have no place here yet, a shop and memberships are the browser's.
         if !found && !name.is_empty() && !["Posts", "Community", "Store", "Membership"].contains(&name.as_str()) {
-            tabs.push((name, str_at(&t["endpoint"]["browseEndpoint"]["params"])));
+            tabs.push((name, params));
         }
     }
     let (mut shelves, mut sorts) = (Vec::new(), Vec::new());
@@ -356,19 +359,52 @@ fn about(r: &Value) -> About {
     }
 }
 
+/// The English name of a channel's tab that is told apart from the others, whatever language it came in.
+fn tab_name(params: &str) -> Option<&'static str> {
+    // Base64 of "featured", "shorts", "posts", "community", "store" and "membership".
+    let known = [("EghmZWF0dXJlZ", "Home"), ("EgZzaG9ydH", "Shorts"), ("EgVwb3N0c", "Posts"), ("Egljb21tdW5pdH", "Community"), ("EgVzdG9yZ", "Store"), ("EgptZW1iZXJzaGlw", "Membership")];
+    known.iter().find(|k| params.starts_with(k.0)).map(|k| k.1)
+}
+
+/// The channel in a playlist's "by Someone", as YouTube writes that in `hl`.
+fn owner<'a>(by: &'a str, hl: &str) -> &'a str {
+    let (before, after) = match hl {
+        "en" => ("by ", ""),
+        "de" => ("von ", ""),
+        "es" | "fr" | "ro" => ("de ", ""),
+        "id" => ("oleh ", ""),
+        "it" => ("di ", ""),
+        "pl" => ("autor: ", ""),
+        "pt-BR" => ("por ", ""),
+        "tr" => ("", " tarafından"),
+        "vi" => ("của ", ""),
+        "uk" => ("власник: ", ""),
+        "hi" => ("", " के ज़रिए"),
+        "ja" => ("作成者: ", ""),
+        "ko" => ("게시자: ", ""),
+        "zh-CN" => ("创建者：", ""),
+        "zh-TW" => ("由", "建立"),
+        _ => ("", ""),
+    };
+    let by = by.strip_prefix(before).unwrap_or(by);
+    by.strip_suffix(after).unwrap_or(by)
+}
+
 fn playlist(r: &Value) -> anyhow::Result<Playlist> {
     let h = header(r)?;
     // After the videos comes a section of other playlists, with a token of its own.
     let list = r.pointer("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0").unwrap_or(&Value::Null);
     let mut out = Playlist { title: text(&h["title"]["dynamicTextViewModel"]["text"]), channel: String::new(), channel_id: String::new(), meta: Vec::new(), page: page(list) };
+    let mut first = true;
     for p in header_parts(h) {
         let by = &p["avatarStack"]["avatarStackViewModel"]["text"];
         match (text(by), text(&p["text"])) {
             (c, _) if !c.is_empty() => {
                 out.channel_id = str_at(&by["commandRuns"][0]["onTap"]["innertubeCommand"]["browseEndpoint"]["browseId"]);
-                out.channel = c.strip_prefix("by ").unwrap_or(&c).to_owned();
+                out.channel = owner(&c, crate::lang::hl()).to_owned();
             }
-            (_, t) if !t.is_empty() && t != "Playlist" => out.meta.push(t),
+            // The first is the word "Playlist".
+            (_, t) if !t.is_empty() && (!std::mem::take(&mut first) || t.contains(|c: char| c.is_ascii_digit())) => out.meta.push(t),
             _ => {}
         }
     }
@@ -379,7 +415,7 @@ fn mix(r: &Value) -> anyhow::Result<Playlist> {
     let p = &r["contents"]["twoColumnWatchNextResults"]["playlist"]["playlist"];
     let items = items(&p["contents"]);
     anyhow::ensure!(!items.is_empty(), "YouTube has no mix here");
-    Ok(Playlist { title: str_at(&p["title"]), channel: "YouTube".into(), channel_id: String::new(), meta: vec![format!("{} videos", items.len())], page: Page { items, cont: None } })
+    Ok(Playlist { title: str_at(&p["title"]), channel: "YouTube".into(), channel_id: String::new(), meta: vec![crate::trf!("{} videos", items.len())], page: Page { items, cont: None } })
 }
 
 #[cfg(test)]
@@ -387,6 +423,16 @@ mod tests {
     use super::*;
 
     // Every sample is trimmed from a real answer of December 2026.
+
+    #[test]
+    fn other_languages_are_read_too() {
+        for (by, hl) in [("by A B", "en"), ("A B", "ru"), ("власник: A B", "uk"), ("A B tarafından", "tr"), ("由A B建立", "zh-TW")] {
+            assert_eq!(owner(by, hl), "A B", "{hl}");
+        }
+        assert_eq!((tab_name("EghmZWF0dXJlZPIGBAoCMgA%3D"), tab_name("EgZzaG9ydHPyBgUKA5oBAA%3D%3D"), tab_name("EgZ2aWRlb3PyBgQKAjoA")), (Some("Home"), Some("Shorts"), None));
+        let c = from_channel(&json!({"channelId": "UC1", "title": {"simpleText": "One"}, "subscriberCountText": {"simpleText": "@one"}, "videoCountText": {"simpleText": "1,26 млн подписчиков"}}));
+        assert_eq!(c.unwrap().meta, "1,26 млн подписчиков");
+    }
 
     #[test]
     fn filters_are_what_the_site_sends() {

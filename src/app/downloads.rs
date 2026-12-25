@@ -60,7 +60,7 @@ impl Item {
 
     fn what(&self) -> String {
         match self.height {
-            0 if self.mp3 > 0 => format!("MP3 {} kbps", self.mp3),
+            0 if self.mp3 > 0 => format!("MP3 {}", trf!("{} kbps", self.mp3)),
             0 => tr("Sound only").to_owned(),
             h => player::quality_label(h),
         }
@@ -70,7 +70,7 @@ impl Item {
 /// A size in words.
 fn megabytes(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
-    if mb < 1000.0 { format!("{:.0} MB", mb.max(1.0)) } else { format!("{:.1} GB", mb / 1000.0) }
+    if mb < 1000.0 { trf!("{} MB", mb.max(1.0).round()) } else { trf!("{} GB", format!("{:.1}", mb / 1000.0)) }
 }
 
 /// `name` in `dir`, with a number if there is one already, on the disk or on its way there.
@@ -142,7 +142,10 @@ impl App {
                 self.say("Downloaded");
             }
             Err(e) => {
-                item.error = Some(browse::why(&e));
+                let why = browse::why(&e);
+                // What broke inside is for the log, where `why` put it.
+                let plain = e.is::<reqwest::Error>() || e.is::<std::io::Error>() || why.starts_with(yt::REFUSED) || why == download::NO_FILE;
+                item.error = Some(if plain { why } else { "The download didn't work".into() });
                 self.say("The download didn't work");
             }
         }
@@ -180,7 +183,7 @@ impl App {
             ui.menu_button("MP3", |ui| {
                 for kbps in MP3 {
                     // The sound YouTube has is of 128.
-                    if ui.button(format!("{kbps} kbps  ·  {}", megabytes(sound * u64::from(kbps) / 128))).clicked() {
+                    if ui.button(format!("{}  ·  {}", trf!("{} kbps", kbps), megabytes(sound * u64::from(kbps) / 128))).clicked() {
                         picked = Some((0, kbps));
                     }
                 }
@@ -257,7 +260,7 @@ impl App {
                             },
                             (_, Some(size), _) if here => megabytes(size),
                             (_, Some(_), _) => tr("The file isn't there any more").to_owned(),
-                            (_, _, Some(e)) => tr(e).to_owned(),
+                            (_, _, Some(e)) => player::in_words(e),
                             _ => tr("It was stopped when MeeTube closed").to_owned(),
                         };
                         line(&format!("{}  ·  {state}", item.what()), FontId::proportional(13.0), g.weak);

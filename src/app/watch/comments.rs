@@ -60,10 +60,10 @@ impl Got {
             return Some(said.clone());
         }
         if let Got::Form(_, Err(e)) | Got::Reported(Err(e)) = self {
-            return Some(trf!("The comment couldn't be reported: {}", format!("{:#}", e)));
+            return Some(trf!("The comment couldn't be reported: {}", tr(&format!("{:#}", e))));
         }
         let (Got::Rated(Rated { done: Err(e), .. }) | Got::Written(Written { done: Err(e), .. })) = self else { return None };
-        Some(trf!("That didn't reach YouTube: {}", format!("{:#}", e)))
+        Some(trf!("That didn't reach YouTube: {}", tr(&format!("{:#}", e))))
     }
 }
 

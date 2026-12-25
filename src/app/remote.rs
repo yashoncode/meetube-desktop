@@ -70,6 +70,10 @@ impl App {
                 p.set_paused(!on);
             }
         };
+        // The phone plays the video: MeeTube comes with it.
+        if self.tune.on && self.now.is_some() && matches!(cmd, Cmd::Resume | Cmd::Next | Cmd::Previous) {
+            self.flip();
+        }
         match cmd {
             Cmd::Phones(p) => {
                 if let Some(new) = p.iter().find(|n| !self.remote.phones.contains(n)).or(p.last().filter(|_| p.len() > self.remote.phones.len())) {
@@ -103,7 +107,7 @@ impl App {
                 }
                 self.leave_watch();
                 self.queue.clear();
-                self.open(Page::Watch(video(id)));
+                self.open_there(Page::Watch(video(id)));
                 self.queue.extend(after.into_iter().map(video));
             }
             Cmd::Add(ids) => ids.into_iter().for_each(|id| self.queue_add(Video { id, ..Default::default() })),
@@ -256,7 +260,7 @@ impl App {
             ui.vertical_centered(|ui| match link {
                 None => drop(crate::loader::show(ui, 40.0)),
                 Some(Ok(c)) => drop(ui.label(RichText::new(c).font(glass::bold(34.0)).color(g.text))),
-                Some(Err(e)) => drop(ui.label(e)),
+                Some(Err(e)) => drop(ui.label(tr(e))),
             });
             ui.add_space(16.0);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {

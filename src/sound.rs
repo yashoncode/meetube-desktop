@@ -36,7 +36,7 @@ const CINEMA: usize = 3;
 const WIDE: usize = 4;
 pub const SPATIAL: [(&str, &str); 5] = [
     ("Off", "As it was recorded"),
-    ("Light", "A wider stage on headphones, close to the original"),
+    ("Slight", "A wider stage on headphones, close to the original"),
     ("Strong", "Wide and roomy, like speakers in front of you"),
     ("Cinema", "The widest and roomiest, with a deeper bass"),
     ("Wide", "Crisp and wide, with a little crossfeed"),

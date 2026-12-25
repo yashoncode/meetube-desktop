@@ -214,13 +214,13 @@ fn cut(from: Option<f64>, pos: f64, dur: f64, eof: bool) -> Option<f64> {
 impl Player {
     /// Needs the window's GL context current (it is, during `App::ui`).
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
-        let api = API.get_or_init(|| Api::load().map_err(|e| format!("The video player, {}, didn't load. It, or a file it needs, is missing. ({e})", LIB[LIB.len() - 1]))).as_ref().map_err(Clone::clone)?;
+        let api = API.get_or_init(|| Api::load().map_err(|e| crate::trf!("The video player, {}, didn't load. It, or a file it needs, is missing. ({})", LIB[LIB.len() - 1], e))).as_ref().map_err(Clone::clone)?;
         // SAFETY: the calls follow client.h and render.h: options before initialize, the render
         // context created on the thread whose GL context is current, freed before the handle.
         unsafe {
             let mpv = (api.create)();
             if mpv.is_null() {
-                return Err("libmpv couldn't start".into());
+                return Err(crate::lang::tr("libmpv couldn't start").into());
             }
             for (k, v) in OPTIONS {
                 let r = (api.set_option_string)(mpv, cstr(k).as_ptr(), cstr(v).as_ptr());
@@ -231,7 +231,7 @@ impl Player {
             let r = (api.initialize)(mpv);
             if r < 0 {
                 (api.terminate_destroy)(mpv);
-                return Err(format!("libmpv couldn't start: {}", error(api, r)));
+                return Err(crate::trf!("libmpv couldn't start: {}", error(api, r)));
             }
             let wake = Box::new(ctx.clone());
             let wake_ptr = &*wake as *const egui::Context as *mut c_void;
@@ -246,7 +246,7 @@ impl Player {
             let r = (api.render_context_create)(&mut render, mpv, params.as_mut_ptr());
             if r < 0 {
                 (api.terminate_destroy)(mpv);
-                return Err(format!("mpv can't draw in this window: {}", error(api, r)));
+                return Err(crate::trf!("mpv can't draw in this window: {}", error(api, r)));
             }
             (api.render_context_set_update_callback)(render, Some(repaint), wake_ptr);
             Ok(Self { api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0), loaded: false, from: None })
@@ -418,10 +418,10 @@ impl Player {
                     let end = unsafe { &*(e.data as *const EndFile) };
                     let (pos, dur) = self.seen;
                     if end.reason == END_FILE_ERROR {
-                        self.error = Some(format!("The video couldn't play ({})", error(self.api, end.error)));
+                        self.error = Some(crate::trf!("The video couldn't play ({})", error(self.api, end.error)));
                     } else if end.reason == END_FILE_EOF && dur - pos > 5.0 {
                         // The connection was cut and reconnecting didn't help.
-                        self.error = Some(format!("The video stopped at {pos:.0} s of {dur:.0}"));
+                        self.error = Some(crate::trf!("The video stopped at {} s of {}", pos.round(), dur.round()));
                     }
                 }
                 _ => {}
@@ -430,7 +430,7 @@ impl Player {
         if self.loaded && self.error.is_none() && !self.get_flag("seeking") && let Some(pos) = self.get_f64("time-pos") {
             let dur = self.duration();
             if let Some(at) = cut(self.from.take(), pos, dur, self.get_flag("eof-reached")) {
-                self.error = Some(format!("The video stopped at {at:.0} s of {dur:.0}"));
+                self.error = Some(crate::trf!("The video stopped at {} s of {}", at.round(), dur.round()));
                 (self.seen, self.loaded) = ((at, dur), false);
                 self.set_paused(true);
             }

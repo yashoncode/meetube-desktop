@@ -29,6 +29,9 @@ mod downloads;
 #[cfg(windows)]
 mod embed;
 mod extras;
+mod meetune;
+mod meetune_look;
+mod meetune_ui;
 mod player;
 mod queue;
 mod remote;
@@ -117,6 +120,8 @@ enum Msg {
     Installer(anyhow::Result<std::path::PathBuf>),
     /// A like, a subscription or a save about this video got to YouTube, or didn't.
     Changed(String, anyhow::Result<()>),
+    /// For MeeTune.
+    Tune(meetune::Got),
 }
 
 /// The list Home, Search, a channel or a playlist shows, and where it got to.
@@ -320,6 +325,7 @@ pub struct App {
     preview: Option<browse::Preview>,
     remote: remote::Remote,
     downloads: downloads::Downloads,
+    tune: meetune::MeeTune,
 }
 
 impl App {
@@ -419,6 +425,7 @@ impl App {
             pip: false,
             normal: None,
             sound: Default::default(),
+            tune: meetune::MeeTune::new(get("meetune"), get("meetune_recent")),
         };
         if !cfg!(test) {
             app.check_update(false);
@@ -448,7 +455,8 @@ impl App {
 
     /// The accent from the video playing, or the one picked.
     fn apply_accent(&self) {
-        let tint = self.now.as_ref().filter(|_| self.settings.accent_from_video).and_then(|n| glass::vivid(n.wash.as_ref()?));
+        let wash = if self.tune.on { self.tune.wash.as_ref().map(|w| &w.1) } else { self.now.as_ref().and_then(|n| n.wash.as_ref()) };
+        let tint = wash.filter(|_| self.settings.accent_from_video).and_then(glass::vivid);
         if glass::set_accent(tint.unwrap_or(self.settings.accent)) {
             glass::style(&self.ctx);
         }
@@ -482,7 +490,9 @@ impl App {
     }
 
     fn back(&mut self) {
-        if self.fullscreen {
+        if self.tune.on {
+            self.tune_back();
+        } else if self.fullscreen {
             self.set_fullscreen(false);
         } else if self.pages.len() > 1 {
             self.pages.pop();
@@ -716,6 +726,7 @@ impl App {
                 Msg::Browse { key, got } if key == self.list.key => self.got(got),
                 Msg::Shorts { key, page } => self.got_shorts(key, page),
                 Msg::Suggest(of, items) => self.suggested(of, items),
+                Msg::Tune(got) => self.tune_got(got),
                 #[cfg(windows)]
                 Msg::Voice(key, heard) => self.heard(key, heard),
                 Msg::Watch(id, w) => {
@@ -750,11 +761,14 @@ impl App {
                             self.streams.insert(id, (Instant::now(), Ok(s)));
                             if let Some(v) = video {
                                 self.play(&v, at);
+                                if self.tune.on || self.tune.playing {
+                                    self.hush_video();
+                                }
                             }
                         }
                         Err(e) => {
                             if let (Some(_), Some(Ok(p))) = (video, &mut self.player) {
-                                p.error = Some(trf!("The video couldn't play, nor its HLS stream ({})", format!("{:#}", e)));
+                                p.error = Some(trf!("The video couldn't play, nor its HLS stream ({})", player::in_words(&format!("{:#}", e))));
                             }
                         }
                     }
@@ -792,7 +806,11 @@ impl App {
                     self.washes.insert(id, wash);
                 }
                 Msg::SignedIn(c) => self.signed_in_with(c),
-                Msg::Account(Ok(a)) => self.account = self.signed_in().then_some(a),
+                Msg::Account(Ok(a)) => {
+                    self.account = self.signed_in().then_some(a);
+                    // Just after signing in, YouTube Music may not have taken the session yet.
+                    self.tune.signed = false;
+                }
                 Msg::Account(Err(e)) if self.signed_in() => log::warn!("account: {e:#}"),
                 Msg::Account(Err(_)) => self.session_over(),
                 Msg::Later(v) => self.later = v,
@@ -815,7 +833,7 @@ impl App {
         }
         // `meetube <link>`, started while this window was open.
         if let Some(page) = crate::instance::link().and_then(|l| linked(&l)) {
-            self.open(page);
+            self.open_there(page);
         }
         // Its streams tell what a bare link or an old History entry doesn't.
         if self.queue.is_empty()
@@ -840,6 +858,10 @@ impl App {
         }
         if matches!(page, Page::Home | Page::Search(_) | Page::Channel { .. } | Page::Playlist { .. } | Page::Feed(..)) && self.list_page.as_ref() != Some(&page) {
             self.enter_list(page.clone());
+        }
+        // MeeTune has the window: no video starts behind it.
+        if self.tune.on {
+            return;
         }
         if let Page::Watch(_) | Page::Short(_) = &page {
             self.upcoming = None;
@@ -988,6 +1010,9 @@ impl App {
         if self.keys_open {
             return;
         }
+        if self.tune.on {
+            return self.tune_keys(ctx);
+        }
         if let Page::Short(_) = self.page() {
             self.short_keys(ctx);
         }
@@ -1102,7 +1127,7 @@ impl App {
         let g = Glass::of(ui);
         let rect = self.account_button(ui, rect);
         let mut x = rect.left();
-        if self.pages.len() > 1 {
+        if if self.tune.on { self.tune_can_back() } else { self.pages.len() > 1 } {
             if g.icon_button(&mut ui.new_child(UiBuilder::new().max_rect(rect)), icon::BACK, 44.0, false, "Back").clicked() {
                 self.back();
             }
@@ -1115,6 +1140,9 @@ impl App {
 
     /// The rail: the pages, the pinned channels and Settings; `open` (0 to 1), their names too.
     fn rail(&mut self, ui: &mut Ui, open: f32) {
+        if self.tune.on {
+            return self.tune_rail(ui, open);
+        }
         let g = Glass::of(ui);
         let page = self.page();
         let rect = ui.max_rect();
@@ -1147,12 +1175,14 @@ impl App {
         }).clicked() {
             self.go(Page::Settings(""));
         }
+        let tune = settings.translate(vec2(0.0, -48.0));
+        self.flip_item(ui, &g, tune, open);
         let channels = self.pinned.clone();
         if channels.is_empty() {
             return;
         }
         y += PAD;
-        let area = Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), settings.top() - 8.0));
+        let area = Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), tune.top() - 8.0));
         if area.height() < 44.0 {
             return;
         }
@@ -1332,11 +1362,14 @@ impl App {
                 picture = self.ambient.as_ref().or(n.wash.as_ref());
             }
             (from, ease) = (Some(self.video_rect), (every as f32 * 1.2).max(0.35));
-        } else if let Some((id, at)) = &self.glow {
+        } else {
+            if self.tune.on {
+                picture = self.tune.wash.as_ref().map(|w| &w.1).filter(|_| self.tune.kept.skin.colours);
+            }
             // It stays between one card and the next.
             const HOLD: f64 = 0.4;
-            if self.settings.card_glow && now - at < HOLD {
-                picture = self.washes.get(id).and_then(Option::as_ref);
+            if let Some((id, at)) = self.glow.as_ref().filter(|(_, at)| self.settings.card_glow && now - at < HOLD) {
+                picture = self.washes.get(id).and_then(Option::as_ref).or(picture);
                 ui.ctx().request_repaint_after(Duration::from_secs_f64(HOLD - (now - at)));
             }
         }
@@ -1365,6 +1398,7 @@ impl eframe::App for App {
         }
         self.pump();
         self.follow_playback();
+        self.tune_follow();
         #[cfg(windows)]
         self.mind_voice();
         let ended = matches!(&self.player, Some(Ok(p)) if p.ended());
@@ -1374,6 +1408,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.tune_switch(&ctx);
+        self.tune_player(&ctx);
         // mpv starts with the first video looked at, held, or opened.
         let wants_player = self.hover.is_some() || self.upcoming.is_some() || matches!(self.page(), Page::Watch(_) | Page::Shorts | Page::Short(_) | Page::Settings(_));
         if self.player.is_none() && wants_player {
@@ -1400,7 +1436,8 @@ impl eframe::App for App {
         self.sound_panel(&ctx);
         self.keys(&ctx);
         self.overlays(&ctx);
-        let page = self.page();
+        // MeeTune is laid out as Home is.
+        let page = if self.tune.on { Page::Home } else { self.page() };
         let g = Glass::of(ui);
         let win = ctx.content_rect();
         // Closed while minimised, it was saved with no size: smaller than it can be made by hand.
@@ -1468,6 +1505,7 @@ impl eframe::App for App {
             return;
         }
         bare(ui, "page", area, |ui| match &page {
+            Page::Home if self.tune.on => self.tune_page(ui),
             Page::Home => self.home(ui),
             Page::Search(q) => self.search_page(ui, q),
             Page::Playlist { title, .. } => self.playlist_page(ui, title),
@@ -1501,13 +1539,17 @@ impl eframe::App for App {
             self.search_glow.edges(ui.painter(), win);
         }
         self.backdrop = backdrop;
-        if !watching && !matches!(page, Page::Short(_)) {
+        if self.tune.on {
+            self.tune_bar(&ctx, area);
+        } else if !watching && !matches!(page, Page::Short(_)) {
             self.mini_player(&ctx);
+            self.tune_pill(&ctx);
         }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        for (key, value) in [("history", serde_json::to_string(&self.history)), ("saved", serde_json::to_string(&self.saved)), ("pinned", serde_json::to_string(&self.pinned)), ("left", serde_json::to_string(&self.left)), ("recent", serde_json::to_string(&self.recent)), ("downloads", serde_json::to_string(&self.downloads.items)), ("settings", serde_json::to_string(&self.settings))] {
+        let [tube, tune] = self.tune.recents(&self.recent);
+        for (key, value) in [("history", serde_json::to_string(&self.history)), ("saved", serde_json::to_string(&self.saved)), ("pinned", serde_json::to_string(&self.pinned)), ("left", serde_json::to_string(&self.left)), ("recent", serde_json::to_string(tube)), ("meetune_recent", serde_json::to_string(tune)), ("meetune", serde_json::to_string(&self.tune.kept)), ("downloads", serde_json::to_string(&self.downloads.items)), ("settings", serde_json::to_string(&self.settings))] {
             if let Ok(v) = value {
                 storage.set_string(key, v);
             }
@@ -1521,6 +1563,7 @@ impl eframe::App for App {
         if let Some(s) = &mut self.spare {
             s.player.destroy(gl);
         }
+        self.tune.destroy(gl);
     }
 }
 
@@ -1683,12 +1726,16 @@ fn cover(ui: &Ui, v: &Video, w: f32) -> (String, Rect) {
     if v.pic.is_empty() { v.thumb_at(w * ui.ctx().pixels_per_point()) } else { (v.pic.clone(), browse::FULL_UV) }
 }
 
+fn length_text(v: &Video) -> String {
+    if v.length == "LIVE" { tr("Live").to_uppercase() } else { v.length.clone() }
+}
+
 fn thumb(ui: &mut Ui, v: &Video, rect: Rect, radius: u8) {
     let (url, uv) = cover(ui, v, rect.width());
     let uv = if v.pic.is_empty() { uv } else { shorts::cover(ui, &url, rect) };
     let shown = browse::picture(ui, &url, uv, rect, radius);
     if !v.length.is_empty() {
-        let galley = ui.painter().layout_no_wrap(v.length.clone(), glass::semibold(12.0), Color32::WHITE);
+        let galley = ui.painter().layout_no_wrap(length_text(v), glass::semibold(12.0), Color32::WHITE);
         let badge = Rect::from_min_size(rect.right_bottom() - galley.size() - vec2(22.0, 12.0), galley.size() + vec2(16.0, 6.0));
         let badge = if v.kind == Kind::Playlist { badge.with_min_x(badge.left() - 18.0) } else { badge };
         let part = |p: egui::Pos2| pos2((p.x - rect.left()) / rect.width(), (p.y - rect.top()) / rect.height());
@@ -1727,10 +1774,11 @@ async fn ambient(http: &reqwest::Client, id: &str) -> anyhow::Result<egui::Color
 }
 
 fn short(n: u64) -> String {
+    let tenth = |v: f64| format!("{v:.1}").trim_end_matches(".0").to_owned();
     match n {
         0..1_000 => n.to_string(),
-        1_000..1_000_000 => format!("{:.1}K", n as f64 / 1e3).replace(".0K", "K"),
-        _ => format!("{:.1}M", n as f64 / 1e6).replace(".0M", "M"),
+        1_000..1_000_000 => trf!("{}K", tenth(n as f64 / 1e3)),
+        _ => trf!("{}M", tenth(n as f64 / 1e6)),
     }
 }
 

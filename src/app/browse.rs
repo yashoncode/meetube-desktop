@@ -14,7 +14,7 @@ use crate::yt_browse::{About, Channel, DATES, KINDS, LENGTHS, ORDERS, Playlist, 
 const ABOUT: usize = usize::MAX;
 /// Where a page's title starts under the top row.
 const TOP: f32 = 12.0;
-const RECENT_MAX: usize = 8;
+pub(super) const RECENT_MAX: usize = 8;
 /// The pages of Settings under their headings: icon, name, and what is there.
 type Parts = &'static [(glass::Icon, &'static str, &'static str)];
 const SETTINGS: &[(&str, Parts)] = &[
@@ -28,6 +28,9 @@ const SETTINGS: &[(&str, Parts)] = &[
         (icon::PLAY, "Playback", "Quality, captions, sponsors and what plays next"),
         (icon::MINI, "Player", "Buttons, mini player and seek bar"),
         (icon::VOLUME, "Sound", "Equalizer, effects and output"),
+    ]),
+    ("Music", &[
+        (icon::MEETUNE, "MeeTune", "Player styles, covers and lyrics"),
     ]),
     ("More", &[
         (icon::PHONE, "Phone", "Your phone as the remote"),
@@ -184,9 +187,9 @@ impl App {
         }
     }
 
-    /// Past the end of a page: enough for its last row to get out from behind the mini player.
+    /// Past the end of a page: enough for its last row to get out from behind the mini player, or MeeTune's pill.
     pub(super) fn end_space(&self, ui: &mut Ui) {
-        ui.add_space(if self.now.is_some() { 330.0 } else { 24.0 });
+        ui.add_space(if self.now.is_some() { 330.0 } else if self.tune.started { 96.0 } else { 24.0 });
     }
 
     /// Plays `videos` one after the other.
@@ -207,6 +210,9 @@ impl App {
     }
 
     pub(super) fn search_for(&mut self, q: &str) {
+        if self.tune.on {
+            return self.tune_search(q);
+        }
         let page = target(q);
         self.suggest.open = false;
         self.ctx.memory_mut(|m| m.surrender_focus(Id::unique("search")));
@@ -272,9 +278,9 @@ impl App {
         }
         if r.changed() {
             self.suggest.at = None;
-            let (yt, of) = (self.yt.clone(), self.query.clone());
+            let (yt, of, tune) = (self.yt.clone(), self.query.clone(), self.tune.on);
             if !of.trim().is_empty() {
-                self.spawn(async move { Msg::Suggest(of.clone(), yt.suggest(&of).await.unwrap_or_default()) });
+                self.spawn(async move { Msg::Suggest(of.clone(), if tune { yt.music_suggest(&of).await } else { yt.suggest(&of).await }.unwrap_or_default()) });
             }
         }
         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -549,8 +555,9 @@ impl App {
                     avatar(ui, &c.avatar, &c.title, dot.center(), 88.0);
                     ui.add_space(10.0);
                     let label = if app.pinned(&c.id) { "Unpin" } else { "Pin to sidebar" };
+                    let room = ui.painter().layout_no_wrap(tr(label).to_owned(), glass::semibold(14.0), g.text).size().x + 84.0;
                     ui.vertical(|ui| {
-                        ui.set_width(ui.available_width() - 190.0);
+                        ui.set_width(ui.available_width() - room.max(190.0));
                         ui.add_space(14.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.add(egui::Label::new(RichText::new(&c.title).font(glass::bold(30.0)).color(g.text)).truncate());
@@ -692,6 +699,12 @@ impl App {
         r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("{}: {name}", tr("Language"))));
         if *picked != was {
             crate::lang::speak(picked);
+            // What YouTube sent is in the language before.
+            self.topics.clear();
+            self.chip = if self.signed_in() || !self.history.is_empty() { FOR_YOU } else { TOPICS[0] }.to_owned();
+            self.list_page = None;
+            (self.list, self.kept) = Default::default();
+            self.tune.views.iter_mut().for_each(|v| (v.page, v.error) = (None, None));
         }
     }
 
@@ -712,6 +725,7 @@ impl App {
                     "Playback" => self.playback_settings(ui, &g),
                     "Player" => self.player_settings(ui, &g),
                     "Sound" => self.sound_settings(ui),
+                    "MeeTune" => self.tune_settings(ui, &g),
                     "Phone" => self.phone_settings(ui, &g),
                     "About" => self.about(ui, &g),
                     _ => {
@@ -811,12 +825,12 @@ pub(super) fn title(ui: &mut Ui, g: &Glass, text: &str) {
     ui.add_space(14.0);
 }
 
-fn heading(ui: &mut Ui, g: &Glass, text: &str) {
+pub(super) fn heading(ui: &mut Ui, g: &Glass, text: &str) {
     ui.label(RichText::new(tr(text)).font(glass::bold(20.0)).color(g.text));
     ui.add_space(8.0);
 }
 
-fn sideways(id: &str) -> ScrollArea {
+pub(super) fn sideways(id: &str) -> ScrollArea {
     ScrollArea::horizontal().id_salt(id).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
 }
 
@@ -858,7 +872,7 @@ pub(super) fn link(ui: &mut Ui, g: &Glass, text: &str, size: f32, on: bool) -> b
 
 /// `n` things side by side under a title, with arrows that move them on. Whether the title,
 /// if it is a link, was clicked.
-fn strip(ui: &mut Ui, g: &Glass, id: impl std::hash::Hash + std::fmt::Debug, name: &str, linked: bool, n: usize, w: f32, h: f32, mut add: impl FnMut(&mut Ui, usize)) -> bool {
+pub(super) fn strip(ui: &mut Ui, g: &Glass, id: impl std::hash::Hash + std::fmt::Debug, name: &str, linked: bool, n: usize, w: f32, h: f32, mut add: impl FnMut(&mut Ui, usize)) -> bool {
     let id = ui.scope_id().with(id);
     let full = ui.available_width();
     let at: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
@@ -998,7 +1012,7 @@ fn row(ui: &mut Ui, g: &Glass, v: &Video, w: f32, h: f32, n: Option<usize>, save
     let pic = Rect::from_min_size(pos2(x, rect.top() + 5.0), size);
     picture(ui, &url, uv, pic, 7);
     let dots = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(32.0, 32.0));
-    let length = ui.painter().layout_no_wrap(v.length.clone(), FontId::proportional(13.0), g.weak);
+    let length = ui.painter().layout_no_wrap(super::length_text(v), FontId::proportional(13.0), g.weak);
     let end = dots.left() - if n.is_some() { 72.0 } else { 4.0 };
     if n.is_some() {
         ui.painter().galley(pos2(dots.left() - 12.0 - length.size().x, rect.center().y - length.size().y / 2.0), length, g.weak);
@@ -1045,12 +1059,7 @@ pub(super) fn picture(ui: &Ui, url: &str, uv: Rect, rect: Rect, radius: u8) -> f
 
 /// A picture that fades in over `under`.
 pub(super) fn fade_in(ui: &Ui, url: &str, uv: Rect, rect: Rect, radius: u8, under: Color32) -> f32 {
-    let url = &covers::sized(url, rect.width() * ui.ctx().pixels_per_point());
-    covers::seen(ui.ctx(), url);
-    // Not by `Image::new`: that takes every WebP for an animation, under another name than `ahead`'s.
-    let tex = ui.ctx().try_load_texture(url, Default::default(), Default::default()).ok().and_then(|t| t.texture_id());
-    let ready = tex.is_some();
-    let t = ui.ctx().animate_bool_with_time(Id::unique(("picture", url)), ready, if glass::tune().still { 0.0 } else { 0.2 });
+    let (tex, t) = texture(ui, url, rect);
     if t < 1.0 {
         ui.painter().rect_filled(rect, radius, under);
     }
@@ -1058,6 +1067,15 @@ pub(super) fn fade_in(ui: &Ui, url: &str, uv: Rect, rect: Rect, radius: u8, unde
         egui::Image::new((tex, rect.size())).uv(uv).corner_radius(radius).tint(Color32::WHITE.gamma_multiply(t)).paint_at(ui, rect);
     }
     t
+}
+
+/// A picture in the size for `rect`, once it is there, and how far it has faded in.
+pub(super) fn texture(ui: &Ui, url: &str, rect: Rect) -> (Option<egui::TextureId>, f32) {
+    let url = &covers::sized(url, rect.width() * ui.ctx().pixels_per_point());
+    covers::seen(ui.ctx(), url);
+    // Not by `Image::new`: that takes every WebP for an animation, under another name than `ahead`'s.
+    let tex = ui.ctx().try_load_texture(url, Default::default(), Default::default()).ok().and_then(|t| t.texture_id());
+    (tex, ui.ctx().animate_bool_with_time(Id::unique(("picture", url)), tex.is_some(), if glass::tune().still { 0.0 } else { 0.2 }))
 }
 
 /// A placeholder; a soft light passes over all of them together.
@@ -1161,7 +1179,7 @@ pub(super) fn section(ui: &mut Ui, g: &Glass, title: &str, add: impl FnOnce(&mut
 }
 
 /// A row that opens a page of Settings, with a `dot` when there is something new. Whether it was clicked.
-fn settings_row(ui: &mut Ui, g: &Glass, icon: glass::Icon, name: &str, sub: &str, dot: bool) -> bool {
+pub(super) fn settings_row(ui: &mut Ui, g: &Glass, icon: glass::Icon, name: &str, sub: &str, dot: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
     let resp = named(resp, name).on_hover_cursor(CursorIcon::PointingHand);
     let row = r.expand2(vec2(12.0, 0.0));

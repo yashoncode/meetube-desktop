@@ -404,7 +404,7 @@ fn ask(ctx: &egui::Context, fut: impl Future<Output = Got> + Send + 'static) -> 
 }
 
 /// mpv's outputs but "auto", as (name, description).
-fn devices(p: &mpv::Player) -> Vec<(String, String)> {
+pub(super) fn devices(p: &mpv::Player) -> Vec<(String, String)> {
     let list: Vec<HashMap<String, String>> = p.get_string("audio-device-list").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     list.into_iter().filter_map(|mut d| Some((d.remove("name")?, d.remove("description")?))).filter(|(n, _)| n != "auto").collect()
 }

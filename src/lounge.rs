@@ -226,7 +226,10 @@ fn token(r: &Value) -> Option<String> {
 async fn link_code(http: &reqwest::Client, s: &Screen, token: &str) -> Result<String, String> {
     let mut form = vec![("lounge_token", token), ("screen_id", &s.id), ("access_type", "permanent"), ("app", "lb-v4"), ("device_id", &s.device), ("screen_name", NAME)];
     form.extend(s.secret.as_deref().map(|x| ("screenIdSecret", x)));
-    let code = ask(http.post(format!("{API}/pairing/get_pairing_code?ctx=pair")).form(&form)).await.map_err(|e| format!("YouTube gave no code: {e:#}"))?;
+    let code = ask(http.post(format!("{API}/pairing/get_pairing_code?ctx=pair")).form(&form)).await.map_err(|e| {
+        log::warn!("no code: {e:#}");
+        "YouTube gave no code.".to_owned()
+    })?;
     let digits: Vec<char> = code.chars().filter(char::is_ascii_digit).collect();
     if digits.is_empty() { Err("YouTube gave no code.".into()) } else { Ok(digits.chunks(3).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ")) }
 }
@@ -290,7 +293,7 @@ fn command(name: &str, with: &Value, phones: &mut Vec<(String, String)>) -> Opti
     Some(match name {
         "loungeStatus" => {
             let all: Value = serde_json::from_str(&text("devices")).unwrap_or(json!([]));
-            *phones = all.as_array().into_iter().flatten().filter(|d| d["type"] == "REMOTE_CONTROL").map(|d| (d["id"].as_str().unwrap_or_default().to_owned(), d["name"].as_str().unwrap_or("Phone").to_owned())).collect();
+            *phones = all.as_array().into_iter().flatten().filter(|d| d["type"] == "REMOTE_CONTROL").map(|d| (d["id"].as_str().unwrap_or_default().to_owned(), d["name"].as_str().unwrap_or(crate::lang::tr("Phone")).to_owned())).collect();
             return names(phones);
         }
         "remoteConnected" => {

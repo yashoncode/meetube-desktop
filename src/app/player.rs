@@ -679,9 +679,17 @@ fn inside(rect: Rect) -> Rect {
     Rect::from_center_size(rect.center(), vec2(w, w * 9.0 / 16.0))
 }
 
+/// What went wrong with a video, in the language spoken now.
+pub(super) fn in_words(e: &str) -> String {
+    match e.strip_prefix(yt::REFUSED) {
+        Some(why) => trf!("YouTube says: {}", tr(why)),
+        None => tr(e).to_owned(),
+    }
+}
+
 /// What went wrong, in the middle of the video.
 fn message(ui: &Ui, rect: Rect, text: &str) {
-    let mut job = LayoutJob::simple(tr(text).to_owned(), FontId::proportional(15.0), Color32::WHITE, (rect.width() - 48.0).max(80.0));
+    let mut job = LayoutJob::simple(in_words(text), FontId::proportional(15.0), Color32::WHITE, (rect.width() - 48.0).max(80.0));
     job.halign = Align::Center;
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(rect.center() - vec2(0.0, galley.size().y / 2.0), galley, Color32::WHITE);

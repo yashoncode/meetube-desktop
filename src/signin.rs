@@ -32,7 +32,7 @@ pub fn renew() -> anyhow::Result<Option<String>> {
 fn start(how: &str) -> anyhow::Result<Option<String>> {
     use std::os::windows::process::CommandExt;
     const NO_CONSOLE: u32 = 0x0800_0000;
-    let out = std::process::Command::new(std::env::current_exe()?).arg(how).stderr(std::process::Stdio::inherit()).creation_flags(NO_CONSOLE).output()?;
+    let out = std::process::Command::new(std::env::current_exe()?).args([how, crate::lang::tr("Sign in to YouTube")]).stderr(std::process::Stdio::inherit()).creation_flags(NO_CONSOLE).output()?;
     match out.status.code() {
         Some(0) => Ok(Some(String::from_utf8(out.stdout)?).filter(|s| !s.is_empty())),
         Some(LATE) => anyhow::bail!("youtube.com didn't open in time"),
@@ -95,7 +95,9 @@ impl ApplicationHandler<String> for SignIn {
             return;
         }
         let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).ok().map(image::DynamicImage::into_rgba8).and_then(|i| winit::window::Icon::from_rgba(i.to_vec(), i.width(), i.height()).ok());
-        let look = Window::default_attributes().with_title("Sign in to YouTube").with_window_icon(icon).with_inner_size(winit::dpi::LogicalSize::new(520.0, 720.0)).with_visible(!self.unseen);
+        // Said by the app, which knows the language.
+        let title = std::env::args().nth(2).unwrap_or_else(|| "Sign in to YouTube".into());
+        let look = Window::default_attributes().with_title(title).with_window_icon(icon).with_inner_size(winit::dpi::LogicalSize::new(520.0, 720.0)).with_visible(!self.unseen);
         let proxy = self.proxy.clone();
         let opened = events.create_window(look).map_err(anyhow::Error::from).and_then(|w| {
             let web = WebViewBuilder::new_with_web_context(&mut self.context)

@@ -85,6 +85,7 @@ The app offers each new version, betas too. They are also on the releases page a
 | Player | GPU decoding through libmpv: H.264, VP9 and AV1 up to 4K; chapters and previews on the seek bar, queue, speed, captions, loop, sleep timer, full screen, cinema mode; goes on where you left off |
 | Mini player | Keeps playing in a corner while you browse, or in a small window on top of the others |
 | Shorts, playlists, channels | Shorts in a standing player; playlists with Play all and Shuffle; every channel tab, and channels pinned to the sidebar |
+| MeeTune | YouTube Music in the same window: its Home, search, library, radio, queue and lyrics in time, with player, cover and lyrics styles to pick from; a song goes on in a small pill when you switch back |
 | Phone | Link MeeTube or YouTube on your phone with a code, send videos here and control them from there |
 | Sound | Equalizer, headphone correction, volume boost, stable volume, spatial sound, balance, pitch, audio tracks, audio only, output device |
 | Glow | The window takes the colours of the video under the pointer, and of the one playing |
@@ -145,6 +146,7 @@ Uninstalling leaves that folder; delete it to remove everything.
 - **Microsoft**: what you say in voice search. Windows does the recognition, and with its online speech recognition the sound goes to Microsoft. It listens only from the microphone button until you stop speaking or cancel. MeeTube never records or keeps the sound.
 - **SponsorBlock** (sponsor.ajay.app): the id of each video you play. Off with Settings, Playback, Skip sponsors.
 - **Return YouTube Dislike** (returnyoutubedislikeapi.com): the id of each video you play.
+- **LRCLIB** (lrclib.net): the title and artist of a song when you open its lyrics.
 - **GitHub**: the app asks for its newest version when it starts (api.github.com). The list of headphones and the profile you pick, if you use Headphone correction (raw.githubusercontent.com).
 
 </details>
@@ -176,7 +178,7 @@ What comes next is in [PLAN.md](PLAN.md).
 <summary><b>The people behind it</b></summary>
 <br>
 
-Created by [Yashwanth](https://github.com/yashoncode). The approach follows [ytm-rs](https://github.com/grapedjuice/ytm-rs) by @grapedjuice. Video plays through [libmpv](https://mpv.io), which the Windows and macOS downloads include and which is GPL too. Headphone profiles come from [AutoEq](https://github.com/jaakkopasanen/AutoEq) by @jaakkopasanen. The rest is in [THIRD_PARTY.md](THIRD_PARTY.md).
+Created by [Yashwanth](https://github.com/yashoncode). The approach, and MeeTune's way to YouTube Music, follow [ytm-rs](https://github.com/grapedjuice/ytm-rs) by @grapedjuice. Video plays through [libmpv](https://mpv.io), which the Windows and macOS downloads include and which is GPL too. Headphone profiles come from [AutoEq](https://github.com/jaakkopasanen/AutoEq) by @jaakkopasanen. The rest is in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 </details>
 

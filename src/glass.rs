@@ -148,19 +148,25 @@ icons! {
     DOWN "down"
     DOWNLOAD "download"
     EXPAND "expand"
+    EXPLORE "explore"
     FILTER "filter"
     FORWARD "forward"
     FULLSCREEN "fullscreen"
     FULLSCREEN_EXIT "fullscreen_exit"
     HEART "heart"
+    HEART_LINE "heart_line"
     HISTORY "history"
     GLOW "glow"
     HOME "home"
     HOME_FILL "home_fill"
     INFO "info"
     LANGUAGE "language"
+    LIBRARY "library"
     LIKE "like"
     LIKE_FILL "like_fill"
+    LYRICS "lyrics"
+    MEETUBE "meetube"
+    MEETUNE "meetune"
     MIC "mic"
     MINI "mini"
     MORE "more"
@@ -173,7 +179,10 @@ icons! {
     PLAY "play"
     PLAYLIST "playlist"
     PREV "prev"
+    QUEUE "queue"
     RAIL "rail"
+    REPEAT "repeat"
+    REPEAT_ONE "repeat_one"
     SEARCH "search"
     SETTINGS "settings"
     SHARE "share"
@@ -684,9 +693,39 @@ pub fn fonts(ctx: &egui::Context, pick: usize, file: &str) -> Result<(), &'stati
         defs.font_data.insert(name.to_owned(), Arc::new(font));
         defs.families.insert(family, std::iter::once(name.to_owned()).chain(rest.iter().cloned()).collect());
     }
+    // The lyrics' fonts; one that isn't here is the app's own.
+    let fonts = LYRIC_FONTS.map(|(name, files, axes)| {
+        let data = files.iter().find_map(|f| std::fs::read(f).ok()).map(|bytes| {
+            let mut font = egui::FontData::from_owned(bytes);
+            for (tag, v) in axes {
+                if let Some(axis) = font.variation_axes().iter().find(|a| a.tag == egui::epaint::text::Tag::new(tag)) {
+                    font.tweak.coords.push(*tag, axis.range.clamp(*v));
+                }
+            }
+            font
+        });
+        (name, data)
+    });
+    for (name, data) in fonts {
+        let own = data.map(|d| {
+            defs.font_data.insert(name.to_owned(), Arc::new(d));
+            name.to_owned()
+        });
+        defs.families.insert(FontFamily::Name(name.into()), own.into_iter().chain(["sg700".to_owned()]).chain(rest.iter().cloned()).collect());
+    }
     ctx.set_fonts(defs);
     own.map(|_| ())
 }
+
+/// A lyrics font: its family, the first of its files that is there, and the axes it is set to.
+type LyricFont = (&'static str, &'static [&'static str], &'static [(&'static [u8; 4], f32)]);
+/// The lyrics' fonts after the app's own, from what Windows, macOS and most Linux systems have.
+pub const LYRIC_FONTS: [LyricFont; 4] = [
+    ("lyrics-serif", &[r"C:\Windows\Fonts\georgiab.ttf", "/System/Library/Fonts/Supplemental/Georgia Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"], &[]),
+    ("lyrics-condensed", &[r"C:\Windows\Fonts\bahnschrift.ttf", "/System/Library/Fonts/Supplemental/Arial Narrow Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf"], &[(b"wdth", 75.0), (b"wght", 700.0)]),
+    ("lyrics-mono", &[r"C:\Windows\Fonts\consolab.ttf", "/System/Library/Fonts/Supplemental/Courier New Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"], &[]),
+    ("lyrics-hand", &[r"C:\Windows\Fonts\segoeprb.ttf", "/System/Library/Fonts/Supplemental/Bradley Hand Bold.ttf"], &[]),
+];
 
 pub fn style(ctx: &egui::Context) {
     let t = tune();

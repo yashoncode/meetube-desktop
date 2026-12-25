@@ -163,7 +163,7 @@ impl App {
                 if let Some(Page::Short(v)) = self.pages.last()
                     && self.feed.items.last().is_some_and(|l| l.id == v.id)
                 {
-                    self.say(trf!("More Shorts didn't load. {}", why));
+                    self.say(trf!("More Shorts didn't load. {}", tr(&why)));
                 }
                 self.feed.error = Some(why);
             }

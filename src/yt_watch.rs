@@ -236,7 +236,7 @@ fn done(r: &Value) -> anyhow::Result<()> {
             no = no.or(v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice).iter().filter_map(|a| a["status"].as_str()).find(|s| *s != "STATUS_SUCCEEDED"));
         }
     });
-    no.map_or(Ok(()), |s| Err(anyhow::anyhow!("it was refused ({s})")))
+    no.map_or(Ok(()), |s| Err(anyhow::Error::msg(crate::trf!("it was refused ({})", s))))
 }
 
 const REPORT: &str = "PAabuse_report";
@@ -305,7 +305,10 @@ fn comments(r: &Value, video: &str) -> CommentsPage {
         "engagementToolbarStateEntityPayload" => drop(states.insert(str_at(&v["key"]), v)),
         "engagementToolbarSurfaceEntityPayload" => drop(surfaces.insert(str_at(&v["key"]), v)),
         "commentsHeaderRenderer" => {
-            out.count = text(&v["countText"]).split(' ').next().unwrap_or_default().to_owned();
+            // The number is a run of its own, before the word or after it.
+            let runs = v["countText"]["runs"].as_array().into_iter().flatten().filter_map(|r| r["text"].as_str());
+            let number = runs.map(str::trim).find(|t| t.contains(|c: char| c.is_ascii_digit())).map(str::to_owned).unwrap_or_else(|| text(&v["countText"]));
+            out.count = if crate::lang::hl() == "en" { number.split(' ').next().unwrap_or_default().to_owned() } else { number };
             out.create = param(&v["createRenderer"], "createCommentEndpoint", "createCommentParams");
         }
         "sortFilterSubMenuRenderer" => out.sorts = [0, 1].map(|i| token(&v["subMenuItems"][i])),

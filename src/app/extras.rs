@@ -132,7 +132,7 @@ impl App {
             self.flash(None, hms(to));
         } else if by != 0.0 {
             p.seek_by(by);
-            self.flash(None, format!("{} s", if by > 0.0 { format!("+{by}") } else { format!("\u{2212}{}", -by) }));
+            self.flash(None, trf!("{} s", if by > 0.0 { format!("+{by}") } else { format!("\u{2212}{}", -by) }));
         }
     }
 
@@ -209,12 +209,12 @@ impl App {
         let hw = get("hwdec-current");
         let lines = [
             ("Video", now.video.id.clone()),
-            ("Resolution", format!("{}×{} at {} fps", get("width"), get("height"), num("container-fps"))),
+            ("Resolution", trf!("{}×{} at {} fps", get("width"), get("height"), num("container-fps"))),
             ("Shown at", format!("{:.0}×{:.0}", rect.width() * ppp, rect.height() * ppp)),
             ("Codecs", format!("{} / {}", get("video-format"), get("audio-codec-name"))),
             ("Decoder", if matches!(hw.as_str(), "no" | "–") { "CPU".into() } else { format!("GPU ({hw})") }),
             ("Dropped frames", trf!("{} shown late, {} not decoded", get("frame-drop-count"), get("decoder-frame-drop-count"))),
-            ("Cache", format!("{} s", num("demuxer-cache-duration"))),
+            ("Cache", trf!("{} s", num("demuxer-cache-duration"))),
         ];
         let font = FontId::proportional(12.5);
         let mut text = LayoutJob::default();

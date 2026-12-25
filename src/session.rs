@@ -68,9 +68,14 @@ impl Session {
 
     /// The `Cookie` and `Authorization` headers for a request made now.
     pub fn headers(&self) -> Option<(String, String)> {
+        self.headers_for(ORIGIN)
+    }
+
+    /// The same for a page of `origin`, one of youtube.com's own.
+    pub fn headers_for(&self, origin: &str) -> Option<(String, String)> {
         let cookies = self.0.lock().unwrap();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-        Some((header(&cookies), authorization(&cookies, now)?))
+        Some((header(&cookies), authorization(&cookies, now, origin)?))
     }
 
     /// Google renews its cookies in its answers. `sent` is the `Cookie` header the answer is to: one
@@ -117,8 +122,8 @@ fn secret(cookies: &Cookies) -> Option<&str> {
 }
 
 /// The header youtube.com's own pages sign their requests with.
-fn authorization(cookies: &Cookies, now: u64) -> Option<String> {
-    let token = |scheme: &str, secret: &str| format!("{scheme} {now}_{}", sha1_smol::Sha1::from(format!("{now} {secret} {ORIGIN}")).digest());
+fn authorization(cookies: &Cookies, now: u64, origin: &str) -> Option<String> {
+    let token = |scheme: &str, secret: &str| format!("{scheme} {now}_{}", sha1_smol::Sha1::from(format!("{now} {secret} {origin}")).digest());
     let mut out = token("SAPISIDHASH", secret(cookies)?);
     for (scheme, name) in [("SAPISID1PHASH", "__Secure-1PAPISID"), ("SAPISID3PHASH", "__Secure-3PAPISID")] {
         if let Some(s) = get(cookies, name) {
@@ -217,11 +222,11 @@ mod tests {
 
     #[test]
     fn signs_as_the_web_page_does() {
-        assert_eq!(authorization(&parse("SID=x; HSID=y"), 1), None);
+        assert_eq!(authorization(&parse("SID=x; HSID=y"), 1, ORIGIN), None);
         // sha1("1700000000 abc/def https://www.youtube.com")
         let hash = sha1_smol::Sha1::from("1700000000 abc/def https://www.youtube.com").digest();
-        assert_eq!(authorization(&parse("SID=x; SAPISID=abc/def"), 1_700_000_000), Some(format!("SAPISIDHASH 1700000000_{hash}")));
-        let all = authorization(&parse("__Secure-3PAPISID=c; __Secure-1PAPISID=b"), 5).unwrap();
+        assert_eq!(authorization(&parse("SID=x; SAPISID=abc/def"), 1_700_000_000, ORIGIN), Some(format!("SAPISIDHASH 1700000000_{hash}")));
+        let all = authorization(&parse("__Secure-3PAPISID=c; __Secure-1PAPISID=b"), 5, ORIGIN).unwrap();
         assert_eq!(all.split(' ').step_by(2).collect::<Vec<_>>(), ["SAPISIDHASH", "SAPISID1PHASH", "SAPISID3PHASH"]);
     }
 
