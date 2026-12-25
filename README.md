@@ -120,7 +120,7 @@ The app offers each new version, betas too. They are also on the releases page a
 | I, P | Mini player, picture in picture |
 | / | Search |
 | ? | This list |
-| Mouse back button | Back |
+| Alt+← or mouse back button | Back |
 
 </details>
 

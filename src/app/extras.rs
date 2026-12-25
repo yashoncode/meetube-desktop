@@ -28,7 +28,8 @@ pub(super) struct Normal {
     maximized: bool,
 }
 
-const KEYS: [(&str, &str); 18] = [
+const KEYS: [(&str, &str); 19] = [
+    ("Alt+←", "Back"),
     ("K or Space", "Play, pause"),
     ("← →", "Back, on 5 seconds"),
     ("J L", "Back, on 10 seconds"),
@@ -48,6 +49,22 @@ const KEYS: [(&str, &str); 18] = [
     ("Enter Esc", "Up next: play it now, cancel"),
     ("?", "This list"),
 ];
+
+/// Use the modifiers at key-down. Consume repeats too so a held Alt+Left
+/// neither walks the whole history nor seeks in the player.
+pub(super) fn back_pressed(ctx: &egui::Context) -> bool {
+    let mut back = false;
+    ctx.input_mut(|i| i.events.retain(|e| {
+        if let egui::Event::Key { key: Key::ArrowLeft, pressed: true, repeat, modifiers, .. } = e
+            && modifiers.matches_exact(egui::Modifiers::ALT)
+        {
+            back |= !repeat;
+            return false;
+        }
+        true
+    }));
+    back
+}
 
 /// Pressed just now, not held down, and not a shortcut with Ctrl or Alt.
 pub(super) fn tapped(ctx: &egui::Context, k: Key) -> bool {
@@ -380,6 +397,41 @@ mod tests {
         assert!(ways[20..].iter().all(|w| (-6.0..=-4.0).contains(w)), "{ways:?}");
         let rest: Vec<f32> = (0..40).map(|_| frame(0.0).0).collect();
         assert!((ways.iter().chain(&rest).sum::<f32>() + 300.0).abs() < 0.6, "{rest:?}");
+    }
+
+    #[test]
+    fn alt_left_goes_back_once_and_respects_focus_and_modifiers() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        app.go(Page::History);
+        app.open(Page::Saved);
+        let press = |app: &mut App, modifiers, typing, release| {
+            let key = |pressed| egui::Event::Key { key: Key::ArrowLeft, physical_key: None, pressed, repeat: false, modifiers };
+            let mut events = vec![key(true)];
+            if release {
+                events.push(key(false));
+            }
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                if typing {
+                    ui.text_edit_singleline(&mut app.query).request_focus();
+                }
+                app.keys(ui.ctx());
+            }).textures_delta.clear();
+        };
+        let alt = egui::Modifiers::ALT;
+        press(&mut app, egui::Modifiers::NONE, false, true);
+        press(&mut app, alt | egui::Modifiers::SHIFT, false, true);
+        assert!(app.page() == Page::Saved);
+        press(&mut app, alt, false, false);
+        press(&mut app, alt, false, true);
+        assert!(app.page() == Page::History);
+        app.keys_open = true;
+        press(&mut app, alt, false, true);
+        app.keys_open = false;
+        press(&mut app, alt, true, true);
+        assert!(app.page() == Page::History);
     }
 
     #[test]

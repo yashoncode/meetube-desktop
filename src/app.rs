@@ -1011,6 +1011,10 @@ impl App {
         if self.keys_open {
             return;
         }
+        if !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.is_above_modal_layer(egui::LayerId::background())) && extras::back_pressed(ctx) {
+            self.back();
+            return;
+        }
         if self.tune.on {
             return self.tune_keys(ctx);
         }
