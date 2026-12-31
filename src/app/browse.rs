@@ -156,7 +156,10 @@ impl App {
     }
 
     fn channel_sort(&mut self, i: usize) {
-        let Some(token) = self.list.channel.as_ref().and_then(|c| c.sorts.get(i)).map(|s| s.1.clone()) else { return };
+        let Some(c) = &self.list.channel else { return };
+        let Some((_, token)) = c.sorts.get(i) else { return };
+        // When Latest has no command of its own, opening Videos again restores it.
+        let Some(token) = token.clone() else { return self.channel_tab(c.tab) };
         self.clear_under();
         self.list.sort = i;
         let yt = self.yt.clone();
@@ -637,6 +640,13 @@ impl App {
                 }
                 let picked = if c.tab == ABOUT { c.tabs.len() } else if app.list.found { usize::MAX } else { c.tab };
                 let sorts: Vec<&str> = c.sorts.iter().map(|s| s.0.as_str()).collect();
+                let sort_by = |ui: &mut Ui| {
+                    if c.tabs.get(c.tab).is_some_and(yt_browse::videos_tab) && !sorts.is_empty() {
+                        sideways("sorts").show(ui, |ui| g.track(ui, &sorts, app.list.sort)).inner
+                    } else {
+                        words(ui, &g, &sorts, app.list.sort)
+                    }
+                };
                 let (mut go, mut find, mut sort) = (None, false, None);
                 // In a small window the tabs need their whole line; the field goes under them.
                 let small = w < 720.0;
@@ -649,7 +659,7 @@ impl App {
                     ui.allocate_ui(vec2(rest, 36.0), |ui| {
                         ui.set_width(rest);
                         if small {
-                            sort = words(ui, &g, &sorts, app.list.sort);
+                            sort = sort_by(ui);
                         } else {
                             sideways("tabs").show(ui, |ui| go = g.track(ui, &names, picked));
                         }
@@ -659,7 +669,7 @@ impl App {
                 });
                 if !small && !sorts.is_empty() {
                     ui.add_space(8.0);
-                    sort = words(ui, &g, &sorts, app.list.sort);
+                    sort = sort_by(ui);
                 }
                 ui.add_space(20.0);
                 if app.list.found && !app.settings.hide_shorts {
@@ -1318,6 +1328,32 @@ mod tests {
         let v = |id: &str, channel: &str| Video { id: id.into(), channel_id: channel.into(), ..Default::default() };
         let all = [v("1", "a"), v("2", "b"), v("3", "a"), v("4", ""), v("5", "c")];
         assert_eq!(newest(&all).iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["1", "2", "5"]);
+    }
+
+    #[test]
+    fn changing_video_order_starts_a_new_list() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+        let page = |id: &str| yt::Page { items: vec![Video { id: id.into(), ..Default::default() }], cont: Some(format!("more-{id}")) };
+        app.list.browse = true;
+        app.got(Ok(Got::Channel(Channel {
+            tabs: vec![("Videos".into(), "videos".into())],
+            sorts: vec![("Latest".into(), None), ("Popular".into(), Some("popular".into())), ("Oldest".into(), Some("oldest".into()))],
+            page: page("latest"),
+            ..Default::default()
+        })));
+        for (i, id) in [(1, "popular"), (2, "oldest"), (0, "latest")] {
+            let key = app.list.key;
+            app.channel_sort(i);
+            assert!(app.list.key > key && app.list.loading && app.list.items.is_empty() && app.list.cont.is_none());
+            assert_eq!(app.list.sort, i);
+            if i != 0 {
+                app.got(Ok(Got::Sorted(page(id))));
+                assert_eq!(app.list.items[0].id, id);
+                assert_eq!(app.list.cont, Some(format!("more-{id}")));
+            }
+        }
     }
 
     #[test]

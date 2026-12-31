@@ -69,8 +69,8 @@ pub struct Channel {
     pub about: Option<String>,
     /// Home's rows; the other tabs have a list instead.
     pub shelves: Vec<Shelf>,
-    /// "Latest", "Popular" and "Oldest", each with its token.
-    pub sorts: Vec<(String, String)>,
+    /// "Latest", "Popular" and "Oldest". The default order can come without a token.
+    pub sorts: Vec<(String, Option<String>)>,
     pub page: Page,
 }
 
@@ -276,6 +276,11 @@ fn header(r: &Value) -> anyhow::Result<&Value> {
     anyhow::bail!(if why.is_empty() { "YouTube has no such page".into() } else { why })
 }
 
+/// Recognise the Videos tab by its params without changing YouTube's translated title.
+pub fn videos_tab((name, params): &(String, String)) -> bool {
+    params.starts_with("EgZ2aWRlb3") || name == "Videos"
+}
+
 fn channel(r: &Value, id: String) -> anyhow::Result<Channel> {
     let h = header(r)?;
     let title = text(&h["title"]["dynamicTextViewModel"]["text"]);
@@ -293,6 +298,7 @@ fn channel(r: &Value, id: String) -> anyhow::Result<Channel> {
             tabs.push((name, params));
         }
     }
+    let videos = tabs.get(tab).is_some_and(videos_tab);
     let (mut shelves, mut sorts) = (Vec::new(), Vec::new());
     walk(content, &mut |k, v| match k {
         "shelfRenderer" | "reelShelfRenderer" => {
@@ -302,9 +308,11 @@ fn channel(r: &Value, id: String) -> anyhow::Result<Channel> {
                 shelves.push(Shelf { title: text(&v["title"]), items, playlist });
             }
         }
-        "chipViewModel" => {
-            if let Some(token) = v.pointer("/tapCommand/innertubeCommand/continuationCommand/token").and_then(Value::as_str) {
-                sorts.push((str_at(&v["text"]), token.to_owned()));
+        "chipViewModel" | "chipCloudChipRenderer" if videos || k == "chipViewModel" => {
+            let name = text(&v["text"]);
+            let token = chip_token(k, v);
+            if (token.is_some() || videos && chip_selected(v)) && !name.is_empty() && !sorts.iter().any(|(s, _)| s == &name) {
+                sorts.push((name, token.map(str::to_owned)));
             }
         }
         _ => {}
@@ -330,17 +338,25 @@ fn channel(r: &Value, id: String) -> anyhow::Result<Channel> {
     })
 }
 
+fn chip_token<'a>(kind: &str, v: &'a Value) -> Option<&'a str> {
+    match kind {
+        "chipCloudChipRenderer" => v.pointer("/navigationEndpoint/continuationCommand/token"),
+        "chipViewModel" => v.pointer("/tapCommand/innertubeCommand/continuationCommand/token"),
+        _ => None,
+    }?.as_str().filter(|s| !s.is_empty())
+}
+
+fn chip_selected(v: &Value) -> bool {
+    v["isSelected"] == true || v["selected"] == true
+}
+
 /// "All", the one picked, leads nowhere and is left out.
 fn topics(r: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     walk(r, &mut |k, v| {
-        let token = match k {
-            "chipCloudChipRenderer" => v.pointer("/navigationEndpoint/continuationCommand/token"),
-            "chipViewModel" => v.pointer("/tapCommand/innertubeCommand/continuationCommand/token"),
-            _ => return,
-        };
-        let (name, on) = (text(&v["text"]), v["isSelected"] == true || v["selected"] == true);
-        if let Some(t) = token.and_then(Value::as_str).filter(|_| !on && !name.is_empty() && name != "All" && !out.iter().any(|o| o.0 == name)) {
+        let Some(t) = chip_token(k, v) else { return };
+        let name = text(&v["text"]);
+        if !chip_selected(v) && !name.is_empty() && name != "All" && !out.iter().any(|o| o.0 == name) {
             out.push((name, t.to_owned()));
         }
     });
@@ -482,7 +498,7 @@ mod tests {
         let c = channel(&json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [tab("Home"), videos, tab("Posts"), {"expandableTabRenderer": {"title": "Search"}}]}}, "header": head}), "UC1".into()).unwrap();
         assert_eq!((c.title.as_str(), c.tab, c.page.cont.as_deref(), c.about.as_deref(), c.page.items.len()), ("Blender", 1, Some("list"), Some("about"), 1));
         assert_eq!(c.tabs, [("Home".into(), "pHome".into()), ("Videos".into(), "pVideos".into())]);
-        assert_eq!(c.sorts[1], ("Popular".into(), "tPopular".into()));
+        assert_eq!(c.sorts[1], ("Popular".into(), Some("tPopular".into())));
         assert_eq!(c.meta, ["@Blender", "1.26M subscribers"]);
 
         let mut home = tab("Home");
@@ -492,6 +508,19 @@ mod tests {
 
         let a = about(&json!({"aboutChannelViewModel": {"description": "Hi", "viewCountText": "5 views", "joinedDateText": {"content": "Joined May 29, 2008"}, "links": [{"channelExternalLinkViewModel": {"title": {"content": "Fund"}, "link": {"content": "fund.blender.org"}}}]}}));
         assert_eq!((a.description.as_str(), a.facts, a.links), ("Hi", vec!["5 views".to_owned(), "Joined May 29, 2008".into()], vec![("Fund".to_owned(), "fund.blender.org".to_owned())]));
+    }
+
+    #[test]
+    fn videos_keep_the_default_order_even_without_a_token() {
+        let chip = |s: &str| json!({"chipCloudChipRenderer": {"text": {"runs": [{"text": s}]}, "navigationEndpoint": {"continuationCommand": {"token": format!("t{s}")}}}});
+        let chips = json!([{"chipCloudChipRenderer": {"text": {"simpleText": "Récentes"}, "isSelected": true}},
+            chip("Populaires"), chip("Populaires"), chip("Anciennes"), {"chipCloudChipRenderer": {"text": {"simpleText": "Other"}}}]);
+        let tab = json!({"tabRenderer": {"title": "Vidéos", "endpoint": {"browseEndpoint": {"params": "EgZ2aWRlb3PyBgQKAjoA"}},
+            "content": {"richGridRenderer": {"header": {"feedFilterChipBarRenderer": {"contents": chips}}}}}});
+        let r = json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {}}}}, "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [tab]}}});
+        let c = channel(&r, "UC1".into()).unwrap();
+        assert_eq!(c.tabs[c.tab].0, "Vidéos");
+        assert_eq!(c.sorts, [("Récentes".into(), None), ("Populaires".into(), Some("tPopulaires".into())), ("Anciennes".into(), Some("tAnciennes".into()))]);
     }
 
     #[test]
