@@ -235,6 +235,8 @@ pub struct Yt {
     viewer: Arc<tokio::sync::OnceCell<String>>,
     /// The one that is asked with since that was taken for a bot, and when another was last tried.
     fresh: Arc<std::sync::Mutex<(Option<String>, Option<Instant>)>>,
+    /// `player` is asked over HTTP/3, as it takes this address for a bot over TCP, and when that last did not do it.
+    quic: Arc<std::sync::Mutex<(bool, Option<Instant>)>>,
     pub session: Session,
     /// YouTube has answered this session as an account: when it stops, the session is over.
     proven: Arc<AtomicBool>,
@@ -276,7 +278,7 @@ pub(crate) fn cut_off(endpoint: &str, e: &anyhow::Error) -> bool {
 impl Yt {
     pub fn new() -> Self {
         let http = reqwest::Client::builder().gzip(true).connect_timeout(Duration::from_secs(8)).pool_idle_timeout(Duration::from_secs(90)).build().expect("an HTTP client");
-        Self { http, visitor: Default::default(), viewer: Default::default(), fresh: Default::default(), session: Session::load(), proven: Default::default(), renewed: Default::default() }
+        Self { http, visitor: Default::default(), viewer: Default::default(), fresh: Default::default(), quic: Default::default(), session: Session::load(), proven: Default::default(), renewed: Default::default() }
     }
 
     /// Visitor data and a warm connection, before the first click needs them.
@@ -657,13 +659,54 @@ impl Yt {
     }
 
     async fn player(&self, id: &str, c: &Client, visitor: &str) -> anyhow::Result<Value> {
-        match self.player_once(id, c, visitor).await {
+        let known = self.quic.lock().unwrap().0;
+        if known && let Some(r) = self.player_quic(id, c, visitor).await {
+            return Ok(r);
+        }
+        let r = match self.player_once(id, c, visitor).await {
             Err(e) if cut_off("player", &e) => self.player_once(id, c, visitor).await,
             r => r,
+        }?;
+        if !known && bot(&r) && let Some(r) = self.player_quic(id, c, visitor).await {
+            return Ok(r);
         }
+        Ok(r)
+    }
+
+    /// The same over HTTP/3, unless that failed a while ago. None: it is a bot there too, or UDP does not get through.
+    async fn player_quic(&self, id: &str, c: &Client, visitor: &str) -> Option<Value> {
+        if self.quic.lock().unwrap().1.is_some_and(|at| at.elapsed() < Duration::from_secs(600)) {
+            return None;
+        }
+        let ask = async { anyhow::Ok(crate::quic::send(self.player_request(id, c, visitor).build()?).await?.error_for_status()?.json::<Value>().await?) };
+        let r = match tokio::time::timeout(Duration::from_secs(10), ask).await {
+            Ok(Ok(r)) if !bot(&r) => Some(r),
+            Ok(Ok(_)) => {
+                log::warn!("{id}: YouTube takes this address for a bot over HTTP/3 too");
+                None
+            }
+            Ok(Err(e)) => {
+                log::warn!("{id}: over HTTP/3: {e:#}");
+                None
+            }
+            Err(_) => {
+                log::warn!("{id}: over HTTP/3: no answer");
+                None
+            }
+        };
+        let mut quic = self.quic.lock().unwrap();
+        if r.is_some() && !quic.0 {
+            log::info!("YouTube takes this address for a bot over TCP: asking over HTTP/3");
+        }
+        *quic = (r.is_some(), r.is_none().then(Instant::now));
+        r
     }
 
     async fn player_once(&self, id: &str, c: &Client, visitor: &str) -> anyhow::Result<Value> {
+        Ok(self.player_request(id, c, visitor).send().await?.error_for_status()?.json().await?)
+    }
+
+    fn player_request(&self, id: &str, c: &Client, visitor: &str) -> reqwest::RequestBuilder {
         let body = json!({
             "context": {"client": {
                 "clientName": c.name,
@@ -681,8 +724,7 @@ impl Yt {
             "contentCheckOk": true,
             "racyCheckOk": true,
         });
-        Ok(self
-            .http
+        self.http
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .header("User-Agent", c.agent)
             .header("X-YouTube-Client-Name", c.number)
@@ -691,11 +733,6 @@ impl Yt {
             .header("Origin", "https://www.youtube.com")
             .timeout(Duration::from_secs(10))
             .json(&body)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
     }
 
     /// The renditions of an HLS master playlist, as streams to play in place of the direct ones.
@@ -1117,6 +1154,17 @@ mod tests {
         assert!(yt.account().await.is_err());
         // Kept for the next start, all the same.
         assert!(!yt.session.signed_in() && Yt::new().session.signed_in());
+    }
+
+    /// Asks YouTube, over HTTP/3 alone.
+    #[ignore]
+    #[tokio::test]
+    async fn streams_come_over_http3() {
+        let yt = Yt::new();
+        let visitor = yt.new_visitor().await.unwrap();
+        let r = yt.player_quic("aqz-KE-bpKQ", &VISION, &visitor).await.expect("an answer over UDP, and not that it is a bot");
+        assert!(super::streams(&r).unwrap().pick(1080).is_some());
+        assert!(yt.quic.lock().unwrap().0);
     }
 
     /// Asks YouTube: live now and made for kids, which visionOS is refused, and one it isn't.
