@@ -142,6 +142,7 @@ Sign in opens Google's own page in a separate window. The app never sees your pa
 
 - `app.ron`: settings, history and Watch later (`app.ron.bak`: the same, as of the last start).
 - `session` and `browser`: the YouTube session and the browser that renews it, while signed in.
+- `player-….js`: YouTube's player script, made ready for videos played as your account.
 - `gemini`: your Gemini API key, once you paste one, kept as the session is; `ask`: the chats you save.
 - `screen`: what linked phones find this app by, once you link one.
 - `meetube.log` and `meetube.old.log`: errors and which videos played, for this run and the one before. Links in it are cut to the site's name.

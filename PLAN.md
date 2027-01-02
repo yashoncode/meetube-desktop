@@ -13,6 +13,7 @@ browser and no Electron, so it opens fast and stays small; libmpv plays the vide
 | Network | reqwest over HTTP/2 + tokio, InnerTube JSON | No scraping, no browser |
 | Lists and pages | WEB client (`search`, `next`, `browse`) | Richest responses signed out |
 | Streams | visionOS client `/player` | Plain URLs for every format up to 4K, no signature, no PO token |
+| Streams, signed in | TV client `/player`, first | The account is no bot; no PO token, but the URLs' `n` takes YouTube's own script (`src/challenge.rs`) |
 | Playback | libmpv, loaded at run time, drawing into a GL texture | GPU decoding, every codec, A/V sync, captions, speed |
 | Thumbnails | egui_extras image loaders (http) | Built in |
 | Settings, history, saved | eframe storage | Built in |

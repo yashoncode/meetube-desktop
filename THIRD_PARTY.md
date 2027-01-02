@@ -15,6 +15,7 @@ own licences:
 | [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone profiles | MIT | Not included: fetched when you pick your headphones |
 | [Aeri](https://github.com/grapedjuice/aeri) | GPL 3 | MeeTune's 30 themes in `assets/themes` and what reads and draws them (`src/app/meetune_theme.rs`), inside the exe. Most are adapted from the [Better Lyrics](https://github.com/better-lyrics) theme store; each file names its source and who made it: a-dogann, adaliea, adidotzip, Al Farrizi, ankit008-mishra, boidushya, chengggit, decipher3114, drago-oo, MatiuxXcd, mukeenanyafiq, noah, notacoderlols, olafix52, semicolonhope, snw-mint, thejosuep, tposejank, WolftheE, Xtremerspro. |
 | [Kawarp](https://github.com/better-lyrics/kawarp) | MIT, © 2026 Better Lyrics | The moving cover behind some of the themes, ported in `src/kawarp.rs`, inside the exe |
+| [yt-dlp/ejs](https://github.com/yt-dlp/ejs) 0.9.0, with [meriyah](https://github.com/meriyah/meriyah) and [astring](https://github.com/davidbonnet/astring) inside | Unlicense, ISC and MIT | `assets/ejs`, inside the exe: reads YouTube's player script for `src/challenge.rs` |
 | Rust crates (egui, reqwest, tokio, wry and what they use) | Mostly MIT, Apache 2.0 or both; a few BSD, ISC, Zlib, Boost, Unicode and CDLA Permissive | Inside the exe. `licenses/rust-crates.txt` in the Windows downloads names every crate, its licence and its source, with the licence text where the crate comes with one. |
 
 Segoe UI, Nirmala UI and the other Windows fonts are read from the computer, not shipped.

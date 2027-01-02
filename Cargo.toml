@@ -34,6 +34,7 @@ log = "0.4.34"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "native-tls-alpn", "http2", "gzip", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
 skrifa = { version = "0.44", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
