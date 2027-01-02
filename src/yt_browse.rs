@@ -143,7 +143,7 @@ impl Yt {
     pub async fn playlist(&self, id: &str) -> anyhow::Result<Playlist> {
         match id.strip_prefix("RD").filter(|v| v.len() == 11) {
             Some(video) => mix(&self.web("next", json!({"videoId": video, "playlistId": id})).await?),
-            None => playlist(&self.web("browse", json!({"browseId": format!("VL{id}")})).await?),
+            None => playlist(&self.web("browse", json!({"browseId": format!("VL{id}")})).await?, id),
         }
     }
 }
@@ -157,7 +157,8 @@ pub fn items(r: &Value) -> Vec<Video> {
     walk(r, &mut |k, v| {
         let item = match k {
             "videoRenderer" => from_renderer(v),
-            "playlistPanelVideoRenderer" => from_panel(v),
+            "playlistPanelVideoRenderer" => from_playlist_video(v),
+            "playlistVideoRenderer" if v["isPlayable"] != false => from_playlist_video(v),
             "channelRenderer" | "gridChannelRenderer" => from_channel(v),
             "playlistRenderer" => from_playlist(v),
             "shortsLockupViewModel" => from_short(v),
@@ -201,8 +202,8 @@ fn pic(sources: &Value) -> String {
     if url.starts_with("//") { format!("https:{url}") } else { url }
 }
 
-fn from_panel(r: &Value) -> Option<Video> {
-    let owner = &r["longBylineText"]["runs"][0];
+fn from_playlist_video(r: &Value) -> Option<Video> {
+    let owner = r.pointer("/longBylineText/runs/0").unwrap_or(&r["shortBylineText"]["runs"][0]);
     Some(Video { id: r["videoId"].as_str()?.to_owned(), title: text(&r["title"]), channel: str_at(&owner["text"]), channel_id: link_id(owner), length: text(&r["lengthText"]), ..Default::default() })
 }
 
@@ -393,11 +394,32 @@ fn owner<'a>(by: &'a str, hl: &str) -> &'a str {
     by.strip_suffix(after).unwrap_or(by)
 }
 
-fn playlist(r: &Value) -> anyhow::Result<Playlist> {
+fn playlist_page(r: &Value, id: &str) -> Page {
+    // Notices can precede the videos, and other playlists follow with a token of their own.
+    let sections = &r["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"];
+    for section in sections.as_array().into_iter().flatten() {
+        let s = &section["itemSectionRenderer"];
+        if s["targetId"] == id {
+            return page(&s["contents"]);
+        }
+        for row in s["contents"].as_array().into_iter().flatten() {
+            if let Some(list) = row.get("playlistVideoListRenderer") {
+                return page(list);
+            }
+        }
+    }
+    page(&sections[0])
+}
+
+fn playlist(r: &Value, id: &str) -> anyhow::Result<Playlist> {
+    let h = &r["header"]["playlistHeaderRenderer"];
+    if h.is_object() {
+        let by = &h["ownerText"];
+        let meta = h["stats"].as_array().into_iter().flatten().map(text).collect();
+        return Ok(Playlist { title: text(&h["title"]), channel: text(by), channel_id: link_id(&by["runs"][0]), meta, page: playlist_page(r, id) });
+    }
     let h = header(r)?;
-    // After the videos comes a section of other playlists, with a token of its own.
-    let list = r.pointer("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0").unwrap_or(&Value::Null);
-    let mut out = Playlist { title: text(&h["title"]["dynamicTextViewModel"]["text"]), channel: String::new(), channel_id: String::new(), meta: Vec::new(), page: page(list) };
+    let mut out = Playlist { title: text(&h["title"]["dynamicTextViewModel"]["text"]), channel: String::new(), channel_id: String::new(), meta: Vec::new(), page: playlist_page(r, id) };
     let mut first = true;
     for p in header_parts(h) {
         let by = &p["avatarStack"]["avatarStackViewModel"]["text"];
@@ -425,7 +447,7 @@ fn mix(r: &Value) -> anyhow::Result<Playlist> {
 mod tests {
     use super::*;
 
-    // Every sample is trimmed from a real answer of December 2026.
+    // Samples trimmed from YouTube's answers, with variations for the same page.
 
     #[test]
     fn other_languages_are_read_too() {
@@ -502,18 +524,59 @@ mod tests {
             "header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {"title": {"dynamicTextViewModel": {"text": {"content": "Stories"}}}, "metadata": {"contentMetadataViewModel": {"metadataRows": [
                 {"metadataParts": [{"avatarStack": {"avatarStackViewModel": {"text": {"content": "by Google", "commandRuns": [{"onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "UCg"}}}}]}}}}]},
                 {"metadataParts": [{"text": {"content": "Playlist"}}, {"text": {"content": "13 videos"}}]}]}}}}}}});
-        let p = playlist(&r).unwrap();
+        let p = playlist(&r, "PL1").unwrap();
         assert_eq!((p.title.as_str(), p.channel.as_str(), p.channel_id.as_str(), p.page.items.len(), p.page.cont.as_deref()), ("Stories", "Google", "UCg", 1, Some("next")));
         assert_eq!(p.meta, ["13 videos"]);
         let p = page(&json!({"contents": {"x": {}}, "onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [video("bbbbbbbbbbb"), more("third")]}}]}));
         assert_eq!((p.items[0].id.as_str(), p.cont.as_deref()), ("bbbbbbbbbbb", Some("third")));
-        assert_eq!(playlist(&json!({"alerts": [{"alertRenderer": {"text": {"simpleText": "The playlist does not exist."}}}]})).err().unwrap().to_string(), "The playlist does not exist.");
+        assert_eq!(playlist(&json!({"alerts": [{"alertRenderer": {"text": {"simpleText": "The playlist does not exist."}}}]}), "PL1").err().unwrap().to_string(), "The playlist does not exist.");
 
         let m = json!({"contents": {"twoColumnWatchNextResults": {"playlist": {"playlist": {"title": "Mix - One", "contents": [{"playlistPanelVideoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"simpleText": "One"}, "lengthText": {"simpleText": "3:06"},
             "longBylineText": {"runs": [{"text": "GSC", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC3"}}}]}}}]}}}}});
         let m = mix(&m).unwrap();
         let v = &m.page.items[0];
         assert_eq!((m.title.as_str(), v.title.as_str(), v.channel.as_str(), v.channel_id.as_str(), v.length.as_str()), ("Mix - One", "One", "GSC", "UC3", "3:06"));
+    }
+
+    #[test]
+    fn playlist_header_with_video_cards() {
+        let list = |rows: Value| json!({"header": {"playlistHeaderRenderer": {
+            "title": {"simpleText": "Full Modern React Tutorial"},
+            "ownerText": {"runs": [{"text": "Net Ninja", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC1"}}}]},
+            "stats": [{"runs": [{"text": "32"}, {"text": " videos"}]}, {"simpleText": "7,926,154 views"}]
+        }}, "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [
+            {"itemSectionRenderer": {"contents": [{"messageRenderer": {}}]}},
+            {"itemSectionRenderer": {"targetId": "PL1", "contents": rows}},
+            {"itemSectionRenderer": {"contents": [{"playlistRenderer": {"playlistId": "PL2"}}]}}
+        ]}}}}]}}});
+        let rows = json!([{"lockupViewModel": {"contentId": "a", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {"lockupMetadataViewModel": {"metadata": {"contentMetadataViewModel": {"metadataRows": []}}}}}}]);
+        let p = playlist(&list(rows), "PL1").unwrap();
+        assert_eq!((p.title.as_str(), p.channel.as_str(), p.channel_id.as_str()), ("Full Modern React Tutorial", "Net Ninja", "UC1"));
+        assert_eq!(p.meta, ["32 videos", "7,926,154 views"]);
+        assert_eq!(p.page.items.len(), 1);
+        assert_eq!(p.page.items[0].id, "a");
+
+        assert!(playlist(&list(json!([])), "PL1").unwrap().page.items.is_empty());
+    }
+
+    #[test]
+    fn playlist_rows_after_a_notice_and_on_the_next_page() {
+        let row = |id: &str| json!({"playlistVideoRenderer": {"videoId": id, "title": {"runs": [{"text": "One"}]}, "lengthText": {"simpleText": "3:06"},
+            "shortBylineText": {"runs": [{"text": "GSC", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC3"}}}]}}});
+        let more = |t: &str| json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": t}}}});
+        let r = json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {"title": {"dynamicTextViewModel": {"text": {"content": "Personal"}}}}}}},
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [
+                {"itemSectionRenderer": {"contents": [{"messageRenderer": {}}]}},
+                {"itemSectionRenderer": {"contents": [{"playlistVideoListRenderer": {"contents": [row("a"), {"playlistVideoRenderer": {"videoId": "b", "isPlayable": false}}, more("next")]}}]}},
+                more("other playlists")
+            ]}}}}]}}});
+        let p = playlist(&r, "PL1").unwrap();
+        assert_eq!((p.page.items.len(), p.page.cont.as_deref()), (1, Some("next")));
+        let v = &p.page.items[0];
+        assert_eq!((v.id.as_str(), v.title.as_str(), v.channel.as_str(), v.channel_id.as_str(), v.length.as_str()), ("a", "One", "GSC", "UC3", "3:06"));
+        let p = page(&json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [row("c")]}}]}));
+        assert_eq!(p.items[0].id, "c");
     }
 
     #[test]
