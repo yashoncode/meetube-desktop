@@ -17,6 +17,8 @@ const COLUMN: f32 = 64.0;
 const ACTION: f32 = 68.0;
 /// The least room for what a Short is, beside it.
 const INFO: f32 = 150.0;
+/// The rows at the top of a still, and at its bottom, that YouTube leaves black: two, and the one they blur into.
+const STILL_EDGE: f32 = 3.0;
 
 #[derive(Default)]
 pub(super) struct Feed {
@@ -476,8 +478,8 @@ impl App {
             child.painter().rect_filled(r, 0.0, Color32::BLACK);
             let spare = self.spare.as_mut().filter(|s| s.shows(id));
             match &mut self.player {
-                // Its last moment; mpv keeps it until the next one is loaded.
-                Some(Ok(p)) if self.now.as_ref().is_some_and(|n| n.video.id == *id) => drop(player::picture(&child, p, self.gl.as_deref(), r, 0.into())),
+                // Its last moment; mpv keeps it until the next one is loaded. Left before its first, mpv has another's.
+                Some(Ok(p)) if self.now.as_ref().is_some_and(|n| n.video.id == *id && n.took.is_some()) => drop(player::picture(&child, p, self.gl.as_deref(), r, 0.into())),
                 _ if let Some(s) = spare => drop(player::picture(&child, &mut s.player, self.gl.as_deref(), r, 0.into())),
                 _ => paint_still(&child, id, r),
             }
@@ -644,14 +646,20 @@ fn size_of(ui: &Ui, url: &str) -> Option<egui::Vec2> {
 pub(super) fn paint_still(ui: &Ui, id: &str, rect: Rect) {
     let url = still(id);
     if let Some(s) = size_of(ui, &url) {
-        let s = s * (rect.width() / s.x).min(rect.height() / s.y);
-        egui::Image::new(url).paint_at(ui, Rect::from_center_size(rect.center(), s));
+        let edge = STILL_EDGE / s.y;
+        egui::Image::new(url).uv(Rect::from_min_max(pos2(0.0, edge), pos2(1.0, 1.0 - edge))).paint_at(ui, shape(ui, id, rect));
     }
+}
+
+/// A Short's shape by the `size` of its still, whose whole pixels are a little off 9:16.
+fn still_shape(size: egui::Vec2) -> egui::Vec2 {
+    let s = size - vec2(0.0, 2.0 * STILL_EDGE);
+    if (s.x / s.y * 16.0 / 9.0 - 1.0).abs() < 0.01 { vec2(9.0, 16.0) } else { s }
 }
 
 /// The most of `rect` a Short takes in its own shape: the rest is for its light.
 fn shape(ui: &Ui, id: &str, rect: Rect) -> Rect {
-    let s = size_of(ui, &still(id)).unwrap_or(vec2(9.0, 16.0));
+    let s = size_of(ui, &still(id)).map_or(vec2(9.0, 16.0), still_shape);
     Rect::from_center_size(rect.center(), s * (rect.width() / s.x).min(rect.height() / s.y))
 }
 
@@ -697,6 +705,12 @@ mod tests {
             app.got_shorts(app.feed.key, Ok(page(&["a"])));
         }
         assert!(app.feed.stopped() && !app.feed.loading);
+    }
+
+    #[test]
+    fn a_still_has_the_shape_of_its_video() {
+        assert_eq!(still_shape(vec2(268.0, 480.0)), vec2(9.0, 16.0));
+        assert_eq!(still_shape(vec2(480.0, 486.0)), vec2(480.0, 480.0));
     }
 
     #[test]

@@ -129,14 +129,17 @@ impl App {
         // A file of the sound alone has none.
         let heard = self.settings.sound.audio_only || self.now.as_ref().is_some_and(|n| n.height == 0);
         let pic = picture(ui, player, self.gl.as_deref().filter(|_| !heard), rect, 0.into());
+        let clock = Clock::of(player);
+        // Until mpv has the first frame, what it drew is the last video's.
+        if self.now.as_ref().is_some_and(|n| n.took.is_none()) && (clock.loading || !player.loaded()) {
+            ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+            if let Some(Page::Short(v)) = self.pages.last() {
+                shorts::paint_still(ui, &v.id, rect);
+            }
+        }
         // Its thumbnail stands in for the picture.
         if let Some(n) = self.now.as_ref().filter(|_| heard) {
             egui::Image::new(n.video.thumb()).uv(THUMB_UV).paint_at(ui, inside(rect));
-        }
-        let clock = Clock::of(player);
-        // Until mpv has the first frame.
-        if let (Some(Page::Short(v)), true) = (self.pages.last(), clock.loading && clock.pos < 0.05) {
-            shorts::paint_still(ui, &v.id, rect);
         }
         let paused = player.paused();
         let error = player.error.as_ref();
