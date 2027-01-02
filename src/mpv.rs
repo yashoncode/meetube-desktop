@@ -14,7 +14,8 @@ const LIB: &[&str] = &["libmpv-2.dll"];
 /// The one in the app, or Homebrew's.
 const LIB: &[&str] = &["@executable_path/../Frameworks/libmpv.2.dylib", "/opt/homebrew/lib/libmpv.2.dylib", "/usr/local/lib/libmpv.2.dylib", "libmpv.2.dylib"];
 #[cfg(all(unix, not(target_os = "macos")))]
-const LIB: &[&str] = &["libmpv.so.2"];
+/// The system's, which fits its graphics drivers, or the one in the AppImage.
+const LIB: &[&str] = &["libmpv.so.2", "$ORIGIN/../lib/libmpv.so.2"];
 
 const FORMAT_STRING: c_int = 1;
 const FORMAT_FLAG: c_int = 3;

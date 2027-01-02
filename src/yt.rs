@@ -1,5 +1,5 @@
-//! InnerTube: the WEB client for lists, channels, comments and the watch page; the visionOS
-//! client for streams. Plus SponsorBlock and Return YouTube Dislike.
+//! InnerTube: the WEB client for lists, channels, comments and the watch page; the TV client (signed
+//! in, see `challenge`) or else the visionOS one for streams. Plus SponsorBlock and Return YouTube Dislike.
 //!
 //! visionOS (Nov 2026) returns plain stream URLs for every format up to 4K, with neither a
 //! signature to solve nor a PO token, as long as the request carries visitor data (without
@@ -32,6 +32,12 @@ struct Client {
 const VISION: Client = Client { name: "VISIONOS", number: "101", version: "1.02", device: "RealityDevice17,1", os: "visionOS", os_version: "26.5.23O471", agent: VISION_UA };
 /// H.264 up to 1080p, but also what is made for kids, live or not, which visionOS is refused.
 const PRODUCER: Client = Client { name: "IOS_PRODUCER", number: "92", version: "0.147.945", device: "iPhone16,2", os: "iPhone", os_version: "18.3.2.22D82", agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" };
+
+/// Of its app for TVs, an old one: the new are given no addresses.
+const TV_VERSION: &str = "5.20260707";
+/// In place of an HLS playlist's address, before a video's id: ask for it as a guest.
+const GUEST: &str = "guest:";
+const PLAYER: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 
 /// How the error starts when YouTube itself says no.
 pub const REFUSED: &str = "YouTube says: ";
@@ -182,6 +188,7 @@ pub struct Streams {
     pub captions: Vec<Caption>,
     /// The same call's HLS master playlist, for networks that cut the direct links off at
     /// 1 MiB (HLS asks for a few seconds at a time). None once these streams are the HLS ones.
+    /// An account's have `GUEST` and the id here: see `Yt::hls`.
     pub hls: Option<String>,
     /// Upright and at most three minutes: what YouTube calls a Short.
     pub short: bool,
@@ -235,6 +242,9 @@ pub struct Yt {
     viewer: Arc<tokio::sync::OnceCell<String>>,
     /// The one that is asked with since that was taken for a bot, and when another was last tried.
     fresh: Arc<std::sync::Mutex<(Option<String>, Option<Instant>)>>,
+    /// When `player` last gave nothing over HTTP/3.
+    quic: Arc<std::sync::Mutex<Option<Instant>>>,
+    solver: crate::challenge::Solver,
     pub session: Session,
     /// YouTube has answered this session as an account: when it stops, the session is over.
     proven: Arc<AtomicBool>,
@@ -276,12 +286,17 @@ pub(crate) fn cut_off(endpoint: &str, e: &anyhow::Error) -> bool {
 impl Yt {
     pub fn new() -> Self {
         let http = reqwest::Client::builder().gzip(true).connect_timeout(Duration::from_secs(8)).pool_idle_timeout(Duration::from_secs(90)).build().expect("an HTTP client");
-        Self { http, visitor: Default::default(), viewer: Default::default(), fresh: Default::default(), session: Session::load(), proven: Default::default(), renewed: Default::default() }
+        Self { http, visitor: Default::default(), viewer: Default::default(), fresh: Default::default(), quic: Default::default(), solver: Default::default(), session: Session::load(), proven: Default::default(), renewed: Default::default() }
     }
 
     /// Visitor data and a warm connection, before the first click needs them.
     pub async fn warm(&self) {
-        if let Err(e) = self.viewer().await {
+        let player = async {
+            if self.session.signed_in() {
+                _ = self.solver.player(&self.http).await;
+            }
+        };
+        if let (Err(e), ()) = tokio::join!(self.viewer(), player) {
             log::warn!("visitor data: {e:#}");
         }
     }
@@ -612,7 +627,54 @@ impl Yt {
         Ok(videos(&self.web("next", json!({"videoId": id})).await?))
     }
 
+    /// As the account, if there is one: it is given the most, and is no bot. Else as a guest.
     pub async fn streams(&self, id: &str) -> anyhow::Result<Streams> {
+        if let Some((cookies, authorization)) = self.session.headers() {
+            match self.account_streams(id, &cookies, &authorization).await {
+                Ok(s) => return Ok(s),
+                Err(e) => log::warn!("{id}: as the account: {e:#}; asking as a guest"),
+            }
+        }
+        self.guest_streams(id).await
+    }
+
+    /// As YouTube's app for TVs, the one that still gives an account addresses, and wants no more proof than its cookies.
+    async fn account_streams(&self, id: &str, cookies: &str, authorization: &str) -> anyhow::Result<Streams> {
+        let player = self.solver.player(&self.http).await?;
+        let body = json!({
+            "context": {"client": {"clientName": "TVHTML5", "clientVersion": TV_VERSION, "hl": "en", "gl": "US"}},
+            "videoId": id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+            "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS", "signatureTimestamp": player.sts}},
+        });
+        let request = || {
+            self.http
+                .post(PLAYER)
+                .header("User-Agent", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version")
+                .header("X-YouTube-Client-Name", "7")
+                .header("X-YouTube-Client-Version", TV_VERSION)
+                .header("Origin", ORIGIN)
+                .header("X-Origin", ORIGIN)
+                .header("X-Goog-AuthUser", "0")
+                .header("Cookie", cookies)
+                .header("Authorization", authorization)
+                .timeout(Duration::from_secs(10))
+                .json(&body)
+        };
+        let mut r = match self.over_quic(id, request()).await {
+            Some(r) => r,
+            None => send(request()).await?.error_for_status()?.json().await?,
+        };
+        let status = &r["playabilityStatus"];
+        anyhow::ensure!(status["status"] == "OK", "{}", status["reason"].as_str().unwrap_or("no streams"));
+        anyhow::ensure!(!live(&r), "live: a guest has its playlist");
+        crate::challenge::solve(&player, &mut r).await?;
+        // Should these fail while they play, a guest's take over, and then the HLS of those.
+        Ok(Streams { hls: Some(format!("{GUEST}{id}")), ..streams(&r)? })
+    }
+
+    async fn guest_streams(&self, id: &str) -> anyhow::Result<Streams> {
         let first = self.viewer().await?;
         let mut visitor = self.fresh.lock().unwrap().0.clone().unwrap_or_else(|| first.to_owned());
         let mut r = self.player(id, &VISION, &visitor).await?;
@@ -656,14 +718,42 @@ impl Yt {
         Some((v, r))
     }
 
+    /// Over HTTP/3, as browsers do: from some addresses, many a VPN's, YouTube takes for a bot whoever asks over TCP.
     async fn player(&self, id: &str, c: &Client, visitor: &str) -> anyhow::Result<Value> {
+        if let Some(r) = self.over_quic(id, self.player_request(id, c, visitor)).await {
+            return Ok(r);
+        }
         match self.player_once(id, c, visitor).await {
             Err(e) if cut_off("player", &e) => self.player_once(id, c, visitor).await,
             r => r,
         }
     }
 
+    /// The answer to `req` over HTTP/3, unless that failed a while ago. None: it is a bot there too, or UDP does not get through.
+    async fn over_quic(&self, id: &str, req: reqwest::RequestBuilder) -> Option<Value> {
+        if self.quic.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(600)) {
+            return None;
+        }
+        let ask = async {
+            let r: Value = crate::quic::send(req.build()?).await?.error_for_status()?.json().await?;
+            anyhow::ensure!(!bot(&r), "a bot there too");
+            anyhow::Ok(r)
+        };
+        match tokio::time::timeout(Duration::from_secs(10), ask).await.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer"))) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                log::warn!("{id}: over HTTP/3: {e:#}");
+                *self.quic.lock().unwrap() = Some(Instant::now());
+                None
+            }
+        }
+    }
+
     async fn player_once(&self, id: &str, c: &Client, visitor: &str) -> anyhow::Result<Value> {
+        Ok(self.player_request(id, c, visitor).send().await?.error_for_status()?.json().await?)
+    }
+
+    fn player_request(&self, id: &str, c: &Client, visitor: &str) -> reqwest::RequestBuilder {
         let body = json!({
             "context": {"client": {
                 "clientName": c.name,
@@ -681,9 +771,8 @@ impl Yt {
             "contentCheckOk": true,
             "racyCheckOk": true,
         });
-        Ok(self
-            .http
-            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        self.http
+            .post(PLAYER)
             .header("User-Agent", c.agent)
             .header("X-YouTube-Client-Name", c.number)
             .header("X-YouTube-Client-Version", c.version)
@@ -691,15 +780,13 @@ impl Yt {
             .header("Origin", "https://www.youtube.com")
             .timeout(Duration::from_secs(10))
             .json(&body)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
     }
 
     /// The renditions of an HLS master playlist, as streams to play in place of the direct ones.
     pub async fn hls(&self, url: &str, captions: Vec<Caption>) -> anyhow::Result<Streams> {
+        if let Some(id) = url.strip_prefix(GUEST) {
+            return Box::pin(self.guest_streams(id)).await;
+        }
         let master = self.http.get(url).header("User-Agent", VISION_UA).timeout(Duration::from_secs(10)).send().await?.error_for_status()?.text().await?;
         Ok(Streams { captions, ..hls_streams(&master)? })
     }
@@ -1117,6 +1204,35 @@ mod tests {
         assert!(yt.account().await.is_err());
         // Kept for the next start, all the same.
         assert!(!yt.session.signed_in() && Yt::new().session.signed_in());
+    }
+
+    /// Asks YouTube, over HTTP/3 alone.
+    #[ignore]
+    #[tokio::test]
+    async fn streams_come_over_http3() {
+        let yt = Yt::new();
+        let visitor = yt.new_visitor().await.unwrap();
+        let r = yt.over_quic("", yt.player_request("aqz-KE-bpKQ", &VISION, &visitor)).await.expect("an answer over UDP, and not that it is a bot");
+        assert!(super::streams(&r).unwrap().pick(1080).is_some());
+    }
+
+    /// Asks YouTube as the account whose `session` is beside `MEETUBE_DATA`, and for the middle of what it gives.
+    #[ignore]
+    #[tokio::test]
+    async fn an_account_has_streams() {
+        let yt = Yt::new();
+        let (cookies, authorization) = yt.session.headers().expect("a session");
+        for over_tcp in [false, true] {
+            *yt.quic.lock().unwrap() = over_tcp.then(Instant::now);
+            let began = Instant::now();
+            let s = yt.account_streams("aqz-KE-bpKQ", &cookies, &authorization).await.unwrap();
+            println!("over TCP {over_tcp}: {} ms, {:?}, {} captions, HLS {}", began.elapsed().as_millis(), s.heights(), s.captions.len(), s.hls.is_some());
+            for url in [&s.pick(2160).unwrap().url, &s.audio[0].url] {
+                let r = yt.http.get(url).header("User-Agent", VISION_UA).header("Range", "bytes=5000000-5000099").send().await.unwrap();
+                assert_eq!(r.status(), 206);
+            }
+            assert!(yt.hls(&s.hls.unwrap(), Vec::new()).await.is_ok_and(|s| !s.hls.unwrap_or_default().starts_with(GUEST)) || over_tcp);
+        }
     }
 
     /// Asks YouTube: live now and made for kids, which visionOS is refused, and one it isn't.

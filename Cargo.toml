@@ -17,22 +17,31 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
+bytes = "1"
 # Its defaults but wgpu. Without "clipboard" and "links", copying, pasting and web links silently do nothing.
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "glow", "links", "default_fonts", "system_fonts", "persistence", "wayland", "x11"] }
 egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
 egui_extras = { version = "0.37.0", default-features = false, features = ["image", "svg"] }
+# These two, quinn, rustls and webpki-roots: for src/quic.rs.
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+http = "1"
 env_logger = { version = "0.11.11", default-features = false, features = ["humantime"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 libloading = "0.8"
 linkify = "0.12"
 log = "0.4.34"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "native-tls-alpn", "http2", "gzip", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
 skrifa = { version = "0.44", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sha1_smol = "1.0.1"
 sha2 = { version = "0.11.3", default-features = false }
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "net", "io-util"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 egui_system_font_provider = "0.37"

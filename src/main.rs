@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod challenge;
 mod covers;
 mod download;
 mod glass;
@@ -13,6 +14,7 @@ mod lyrics;
 mod mpv;
 mod pane;
 mod playlists;
+mod quic;
 mod report;
 mod session;
 #[cfg(any(windows, target_os = "linux"))]
