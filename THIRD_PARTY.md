@@ -39,6 +39,10 @@ in `MeeTube.app/Contents/Frameworks`, as the [IINA](https://github.com/iina/iina
 Source: [mpv 0.42.0](https://github.com/mpv-player/mpv/tree/v0.42.0), [FFmpeg](https://ffmpeg.org/download.html),
 and IINA's repository for how they are built.
 
+The Linux AppImage has Ubuntu 24.04's `libmpv2` package and the libraries it needs, unchanged but for where they look
+for each other, each a file of its own in `usr/lib`. They are GPL too. `packaging/appimage.sh` puts them there. Source:
+[mpv](https://packages.ubuntu.com/source/noble/mpv) and [FFmpeg](https://packages.ubuntu.com/source/noble/ffmpeg) in Ubuntu.
+
 ## Services
 
 SponsorBlock's data is [CC BY-NC-SA 4.0](https://github.com/ajayyy/SponsorBlock/wiki/Database-and-API-License),
