@@ -13,6 +13,7 @@ mod lyrics;
 mod mpv;
 mod pane;
 mod playlists;
+mod quic;
 mod report;
 mod session;
 #[cfg(any(windows, target_os = "linux"))]

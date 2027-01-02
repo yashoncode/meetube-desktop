@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MeeTube
+Comment=YouTube on your computer, as a light native app
+Exec=meetube %u
+Icon=meetube
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupWMClass=meetube

@@ -29,6 +29,7 @@ notes() {
   row "**Windows 10 or 11**" setup.exe 'windows-x64-setup\.exe'
   row "**Windows, without installing**" zip 'windows-x64\.zip'
   row "**Linux** (64-bit)" tar.gz 'linux-x86_64\.tar\.gz'
+  row "**Linux, in one file**" AppImage 'linux-x86_64\.AppImage'
   row "**Mac** (M1 or later)" dmg 'macos[0-9.]*-arm64\.dmg'
   row "**Mac with Intel**" dmg 'macos[0-9.]*-x86_64\.dmg'
   printf '\n%s\n\n' "$changes"
