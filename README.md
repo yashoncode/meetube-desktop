@@ -29,6 +29,7 @@
 | Windows 10 or 11, 64 bit | `MeeTube-…-windows-x64-setup.exe` |
 | The same, without installing | `MeeTube-…-windows-x64.zip` |
 | Linux, 64 bit (x86_64) | `MeeTube-…-linux-x86_64.tar.gz` |
+| The same, in one file with libmpv inside | `MeeTube-…-linux-x86_64.AppImage` |
 | Mac with Apple silicon (M1 or later), macOS 12 or later | `MeeTube-…-macos-arm64.dmg` |
 | Mac with Intel, macOS 12 or later | `MeeTube-…-macos-x86_64.dmg` |
 
@@ -48,7 +49,7 @@ This is a beta. Linux and macOS are little tried, and **signing in doesn't work 
 **Linux**
 
 - Unpack the `tar.gz` and run `meetube`.
-- It needs the system's libmpv: `libmpv2` on Debian and Ubuntu.
+- It needs the system's libmpv: `libmpv2` on Debian and Ubuntu. The `AppImage` has its own: allow it to run (`chmod +x`) and open it.
 - Desktop media controls can show and control MeeTube and MeeTune through MPRIS on the session bus. With [playerctl](https://github.com/altdesktop/playerctl), try `playerctl -p meetube play-pause` or `playerctl -p meetube metadata`.
 - Signing in needs WebKitGTK 4.1, which many systems have: `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch. Keep `meetube-signin` next to `meetube`.
 - Other scripts, like Malayalam or Japanese, are drawn with your system's fonts. If you see boxes, install the Noto fonts: `fonts-noto-core` and `fonts-noto-cjk` on Debian and Ubuntu.
@@ -180,7 +181,7 @@ The player needs `libmpv-2.dll` next to `meetube.exe` (Linux: `libmpv.so.2` from
 
 `MEETUBE_DATA=<file>` keeps the settings and history in another file, to try things out.
 
-To release, set the version in `Cargo.toml`, add its part to the top of [CHANGELOG.md](CHANGELOG.md) (`## 0.1.6 Beta`), which becomes the title and notes of the release, and push the tag `v<version>`. GitHub then builds for Windows and Linux, each in a workflow of its own, and puts the downloads on the release: a beta before 1.0, out at once and offered by the app; after it a draft. The Mac's are built on Codemagic (`codemagic.yaml`), started by hand on `main` once the version is pushed, and added to the release after. A build can also be started by hand, or made here with `packaging/windows.ps1 -Installer`, `packaging/linux.sh` or `packaging/macos.sh`. Once a draft is published, the app offers the new version to everyone who has an older one.
+To release, set the version in `Cargo.toml`, add its part to the top of [CHANGELOG.md](CHANGELOG.md) (`## 0.1.6 Beta`), which becomes the title and notes of the release, and push the tag `v<version>`. GitHub then builds for Windows and Linux, each in a workflow of its own, and puts the downloads on the release: a beta before 1.0, out at once and offered by the app; after it a draft. The Mac's are built on Codemagic (`codemagic.yaml`), started by hand on `main` once the version is pushed, and added to the release after. A build can also be started by hand, or made here with `packaging/windows.ps1 -Installer`, `packaging/linux.sh` (then `packaging/appimage.sh`) or `packaging/macos.sh`. Once a draft is published, the app offers the new version to everyone who has an older one.
 
 What comes next is in [PLAN.md](PLAN.md).
 
@@ -190,7 +191,7 @@ What comes next is in [PLAN.md](PLAN.md).
 <summary><b>The people behind it</b></summary>
 <br>
 
-Created by [Yashwanth](https://github.com/yashoncode). The approach, and MeeTune's way to YouTube Music, follow [ytm-rs](https://github.com/grapedjuice/ytm-rs) by @grapedjuice. Video plays through [libmpv](https://mpv.io), which the Windows and macOS downloads include and which is GPL too. Headphone profiles come from [AutoEq](https://github.com/jaakkopasanen/AutoEq) by @jaakkopasanen. The rest is in [THIRD_PARTY.md](THIRD_PARTY.md).
+Created by [Yashwanth](https://github.com/yashoncode). The approach, and MeeTune's way to YouTube Music, follow [ytm-rs](https://github.com/grapedjuice/ytm-rs) by @grapedjuice. Video plays through [libmpv](https://mpv.io), which the Windows and macOS downloads and the AppImage include and which is GPL too. Headphone profiles come from [AutoEq](https://github.com/jaakkopasanen/AutoEq) by @jaakkopasanen. The rest is in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 </details>
 
