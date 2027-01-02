@@ -219,6 +219,13 @@ pub struct Player {
     loaded: bool,
     /// Where it was asked to start, until it has.
     from: Option<f64>,
+    /// mpv fills the texture (`fills`).
+    filled: bool,
+}
+
+/// Whether a picture of `aspect` is as good as the shape of `size`: mpv rounds down, and leaves a black line beside it.
+fn fills(aspect: f64, size: [i32; 2]) -> bool {
+    (aspect * size[1] as f64 / size[0] as f64 - 1.0).abs() < 0.005
 }
 
 /// Where a video was cut off, if it was: refused what comes next, mpv says it is at the end, and
@@ -277,7 +284,7 @@ impl Player {
             }
             (api.render_context_set_update_callback)(render, Some(repaint), wake_ptr);
             Ok(Self {
-                api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0), loaded: false, from: None,
+                api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0), loaded: false, from: None, filled: false,
                 #[cfg(target_os = "linux")]
                 restarts: 0,
             })
@@ -499,6 +506,10 @@ impl Player {
     /// Draws the frame due into the texture, `size` pixels big; the texture to show it with.
     pub fn render(&mut self, gl: &glow::Context, size: [i32; 2]) -> Option<egui::TextureId> {
         let size = [size[0].clamp(16, 8192), size[1].clamp(16, 8192)];
+        let fill = self.get_f64("video-params/aspect").is_some_and(|a| fills(a, size));
+        if std::mem::replace(&mut self.filled, fill) != fill {
+            self.set("panscan", if fill { "1" } else { "0" });
+        }
         // SAFETY: the window's GL context is current during `App::ui`; the default framebuffer is
         // bound again after mpv draws (egui sets the rest of its state before it paints).
         unsafe {
@@ -661,6 +672,13 @@ mod tests {
         assert!(has(c"glGetString") && has(c"glDrawArrays"));
         assert!(cfg!(windows) || has(c"glGenFramebuffers") && has(c"glGetStringi"));
         assert!(!has(c"glNoSuchThing"));
+    }
+
+    #[test]
+    fn only_a_picture_of_the_same_shape_fills() {
+        let (tall, wide) = (9.0 / 16.0, 16.0 / 9.0);
+        assert!(super::fills(tall, [442, 785]) && super::fills(wide, [1279, 720]));
+        assert!(!super::fills(wide, [442, 785]) && !super::fills(4.0 / 3.0, [1280, 720]));
     }
 
     #[test]
